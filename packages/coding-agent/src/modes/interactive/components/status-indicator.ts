@@ -19,21 +19,21 @@ import { keyText } from "./keybinding-hints.ts";
 export type StatusIndicatorKind = "working" | "retry" | "compaction" | "branchSummary";
 
 export const DEFAULT_WORKING_MESSAGES = [
-	"Pondering",
-	"Réflexion",
-	"Pensando",
-	"Cogitans",
-	"Meditans",
-	"Laborans",
-	"Scrutans",
-	"Elaborans",
-	"Fabricans",
-	"Speculans",
-	"Deliberans",
-	"Perpendens",
-	"Contemplans",
-	"Aletheia",
-	"Thinking",
+	"Pondering…",
+	"Réflexion…",
+	"Pensando…",
+	"Cogitans…",
+	"Meditans…",
+	"Laborans…",
+	"Scrutans…",
+	"Elaborans…",
+	"Fabricans…",
+	"Speculans…",
+	"Deliberans…",
+	"Perpendens…",
+	"Contemplans…",
+	"Aletheia…",
+	"Thinking…",
 ] as const;
 
 const DEFAULT_WORKING_FRAMES = ["✦", "✧", "⋆", "·", "⋆", "✧"] as const;
