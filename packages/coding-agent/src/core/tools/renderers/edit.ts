@@ -143,6 +143,7 @@ function buildEditCallComponent(
 	const diffText = renderDiff(component.preview.diff);
 	const diffLines = diffText.split("\n").filter((line, index, arr) => !(index === arr.length - 1 && line === ""));
 	component.addChild(new Spacer(1));
+	component.addChild(new Text(formatDiffSummary(component.preview.diff, theme), 0, 0));
 	component.addChild(
 		new DynamicText((width) =>
 			formatCollapsedOutput(diffLines.join("\n"), theme, {
@@ -156,6 +157,22 @@ function buildEditCallComponent(
 	);
 	return component;
 }
+/** `Added 3 lines, removed 1 line` for a display diff, whose changed lines start with `+` or `-`. */
+function formatDiffSummary(diff: string, theme: Theme): string {
+	let added = 0;
+	let removed = 0;
+	for (const line of diff.split("\n")) {
+		if (line.startsWith("+")) added++;
+		else if (line.startsWith("-")) removed++;
+	}
+	const part = (verb: string, count: number) =>
+		`${verb} ${theme.bold(String(count))} ${count === 1 ? "line" : "lines"}`;
+	const parts: string[] = [];
+	if (added > 0) parts.push(part("Added", added));
+	if (removed > 0) parts.push(part(parts.length > 0 ? "removed" : "Removed", removed));
+	return theme.fg("muted", parts.length > 0 ? parts.join(", ") : "No changes");
+}
+
 function setEditPreview(
 	component: EditCallRenderComponent,
 	preview: EditPreview,
