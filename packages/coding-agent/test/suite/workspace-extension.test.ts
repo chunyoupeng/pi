@@ -10,6 +10,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
@@ -333,6 +334,86 @@ describe("workspace extension with real AgentSession", () => {
 		await harness.session.prompt("/cd sub");
 		await harness.session.waitForIdle();
 		expect(harness.session.cwd).toBe(subDir);
+	});
+
+	it("carries a bash cd inside the workspace into the session cwd, also when the command exits", async () => {
+		const harness = await createHarness({ extensionFactories: [workspaceExtension] });
+		harnesses.push(harness);
+		await harness.session.bindExtensions({ uiContext: createTestUiContext(), mode: "tui" });
+		const sub = join(harness.tempDir, "sub");
+		mkdirSync(join(sub, "deeper"), { recursive: true });
+
+		const texts: string[] = [];
+		const lastBashText = (context: TranscriptContext) => {
+			const results = context.messages.filter((m) => m.role === "toolResult" && m.toolName === "bash");
+			const last = results[results.length - 1];
+			return last?.role === "toolResult" ? last.content.map((c) => (c.type === "text" ? c.text : "")).join("") : "";
+		};
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("bash", { command: "cd sub" })]),
+			(context) => {
+				texts.push(lastBashText(context));
+				return fauxAssistantMessage([fauxToolCall("bash", { command: "cd deeper && exit 3" })]);
+			},
+			(context) => {
+				texts.push(lastBashText(context));
+				return fauxAssistantMessage([fauxToolCall("bash", { command: "pwd -P" })]);
+			},
+			(context) => {
+				texts.push(lastBashText(context));
+				return fauxAssistantMessage("Done.");
+			},
+		]);
+
+		await harness.session.prompt("Go to sub");
+		await harness.session.waitForIdle();
+
+		const deeper = realpathSync(join(sub, "deeper"));
+		expect(harness.session.cwd).toBe(deeper);
+		expect(texts[0]).toContain(`Working directory is now ${realpathSync(sub)}`);
+		expect(texts[1]).toContain("Command exited with code 3");
+		expect(texts[1]).toContain(`Working directory is now ${deeper}`);
+		expect(texts[2]?.trim()).toBe(deeper);
+		// The trap is added to a copy of the arguments; the transcript keeps the model's command.
+		const commands = harness.session.messages.flatMap((m) =>
+			m.role === "assistant" ? m.content.flatMap((c) => (c.type === "toolCall" ? [c.arguments.command] : [])) : [],
+		);
+		expect(commands).toEqual(["cd sub", "cd deeper && exit 3", "pwd -P"]);
+	});
+
+	it("resets the shell cwd when a bash cd leaves the workspace or the policy is off", async () => {
+		const outside = mkdtempSync(join(tmpdir(), "pi-ws-bash-outside-"));
+		tempDirs.push(outside);
+
+		for (const policy of ["workspace", "off"] as const) {
+			const harness = await createHarness({
+				settings: { workspaceSwitchPolicy: policy },
+				extensionFactories: [workspaceExtension],
+			});
+			harnesses.push(harness);
+			await harness.session.bindExtensions({ uiContext: createTestUiContext(), mode: "tui" });
+			mkdirSync(join(harness.tempDir, "sub"));
+			const target = policy === "workspace" ? outside : "sub";
+
+			let resultText = "";
+			harness.setResponses([
+				fauxAssistantMessage([fauxToolCall("bash", { command: `cd '${target}'` })]),
+				(context) => {
+					const result = context.messages.find((m) => m.role === "toolResult" && m.toolName === "bash");
+					resultText =
+						result?.role === "toolResult"
+							? result.content.map((c) => (c.type === "text" ? c.text : "")).join("")
+							: "";
+					return fauxAssistantMessage("Stayed.");
+				},
+			]);
+			await harness.session.prompt("cd somewhere");
+			await harness.session.waitForIdle();
+
+			expect(harness.session.cwd).toBe(harness.tempDir);
+			expect(resultText).toContain(`Shell cwd was reset to ${harness.tempDir}`);
+			expect(resultText).toContain(policy === "workspace" ? "switch_workspace" : "disabled");
+		}
 	});
 
 	it("refreshes <project_memory> mid-run when switching workspaces with memory extension loaded", async () => {

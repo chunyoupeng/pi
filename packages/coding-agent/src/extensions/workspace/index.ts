@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { defineTool, type ExtensionAPI, type ExtensionFactory } from "../../core/extensions/types.ts";
 import { pathsEqual, shortenHomePath } from "../../utils/paths.ts";
+import { trackBashCwd } from "./bash-cwd.ts";
 import {
 	completeDirectoryPrefix,
 	detectGitBranch,
@@ -68,6 +69,8 @@ export function createWorkspaceExtension(): ExtensionFactory {
 				previousCwd = event.previousCwd;
 			}
 		});
+
+		trackBashCwd(pi, () => initialCwd);
 
 		pi.registerTool(
 			defineTool<typeof SwitchWorkspaceParams, WorkspaceToolDetails>({

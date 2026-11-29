@@ -5,6 +5,7 @@
 ### Added
 
 - The working status shows how long the last thinking run took ("thought for 3s") for 2 seconds after it ends; a tool call, tool execution, or remote tool row clears it at once
+- A `cd` in a `bash` command now carries over to the session's working directory, the way an interactive shell keeps its directory, when `workspaceSwitchPolicy` allows the switch without confirmation; otherwise the result says the shell cwd was reset
 
 ### Changed
 
