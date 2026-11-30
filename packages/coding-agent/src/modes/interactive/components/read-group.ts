@@ -1,5 +1,4 @@
 import { isAbsolute, relative } from "node:path";
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
 	Box,
 	Container,
@@ -12,7 +11,6 @@ import {
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
 import type { BashToolDetails } from "../../../core/tools/bash.ts";
-import type { ReadToolDetails } from "../../../core/tools/read.ts";
 import {
 	getTextOutput as getRenderedTextOutput,
 	renderToolPath,
@@ -20,20 +18,24 @@ import {
 	str,
 } from "../../../core/tools/render-utils.ts";
 import { formatDiffSummary } from "../../../core/tools/renderers/edit.ts";
-import { formatReadResult, type ReadRenderArgs, styledReadLineRange } from "../../../core/tools/renderers/read.ts";
+import { type ReadRenderArgs, styledReadLineRange } from "../../../core/tools/renderers/read.ts";
 import { ensurePngTranscoder } from "../../../utils/image-convert.ts";
 import { theme } from "../theme/theme.ts";
 import { renderDiff } from "./diff.ts";
-import { DynamicText } from "./dynamic-text.ts";
 import { Gutter } from "./gutter.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 import type { ToolCallHandle, ToolExecutionOptions, ToolExecutionResult } from "./tool-execution.ts";
 
-/** Re-render interval while a call runs, so live shell output and the header stay current. */
+/** Re-render interval while a call runs or steps through queued calls, matching tool-execution's blink cadence. */
 const RUNNING_REFRESH_INTERVAL_MS = 500;
+/** Minimum time each call stays in a collapsed group's rolling slot before the next call replaces it. */
+const ROLLING_DWELL_MS = 500;
+const STATUS_BULLET = "⏺";
 const CALL_GUTTER_WIDTH = 2;
 const FILE_GUTTER_WIDTH = 5;
-const FILE_BRANCH = "└─";
+const FILE_BRANCH_MID = "├─";
+const FILE_BRANCH_LAST = "└─";
+const FILE_TRUNK = "│";
 const ERROR_SUMMARY_MAX_WIDTH = 80;
 const SHELL_COMMAND_MAX_WIDTH = 100;
 /** Output lines shown under a shell command while its preview is visible. */
@@ -77,19 +79,20 @@ interface ReadGroupEntry {
 	argsComplete: boolean;
 	isPartial: boolean;
 	result?: ToolExecutionResult;
-	resultComponent?: DynamicText;
 }
 
 /**
  * Compact grouped display for consecutive built-in exploration calls (`read`, `ls`, `grep`, `find`, shell).
  *
- * Shows one summary header such as `Read 2 files, listed 1 directory, ran 3 shell commands` and a single
- * `└─ <target>` line for the latest call, replaced in place by the next one, so a burst of calls does not scroll
- * the chat; a shell command also shows the tail of its output. That line stays until previews collapse at turn
- * end (`collapseToolOutput`), which folds the group into its header. Failed calls and shell commands that changed
- * files in the git work tree, with each file's diff like an edit shows, stay listed. The whole group expands to every
- * call with full results when toggled via `Ctrl+O` or mouse click. Any assistant text between calls starts a
- * new group, so a model that narrates its steps gets one summary line per step.
+ * Shows one summary header such as `Read 2 files, listed 1 directory, ran 3 shell commands` (with a blinking
+ * dim status bullet while a call runs or steps through a burst) and a single `└─ <target>` line held for at
+ * least `ROLLING_DWELL_MS` per call before the next call replaces it; a shell command also shows the tail of
+ * its output. That line stays until previews collapse at turn end (`collapseToolOutput`), which folds the
+ * group into its header. Failed calls and shell commands that changed files in the git work tree, with each
+ * file's diff like an edit shows, stay listed. Toggling via `Ctrl+O` or mouse click expands the group with
+ * continuous `├─`/`└─` branches, listing every read file path without dumping file contents while showing full
+ * results for non-read calls. Any assistant text between calls starts a new group, so a model that narrates
+ * its steps gets one summary line per step.
  */
 export class ReadGroupComponent extends Container {
 	private readonly contentBox: Box;
@@ -110,6 +113,9 @@ export class ReadGroupComponent extends Container {
 	private argsPending = false;
 	private sealed = false;
 	private blinkInterval: NodeJS.Timeout | undefined;
+	private shownIndex = 0;
+	private shownSince: number | undefined;
+	private renderedCurrent: ReadGroupEntry | undefined;
 
 	constructor(options: ToolExecutionOptions = {}, ui: TUI, cwd: string) {
 		super();
@@ -121,8 +127,7 @@ export class ReadGroupComponent extends Container {
 
 		this.addChild(new Spacer(1));
 		this.contentBox = new Box(0, 0);
-		// No status bullet: the header starts in the assistant text column; failures show on their `└─` line.
-		this.callGutter = new Gutter({ width: CALL_GUTTER_WIDTH, marker: () => "" });
+		this.callGutter = new Gutter({ width: CALL_GUTTER_WIDTH, marker: () => this.renderStatusBullet() });
 		this.contentRegion = new MouseRegion(this.contentBox, (event) => {
 			if (!this.hasAnyResult() || event.type !== "click" || event.button !== "left") return undefined;
 			this.setExpanded(!this.expanded);
@@ -154,7 +159,7 @@ export class ReadGroupComponent extends Container {
 			markExecutionStarted: () => {
 				entry.executionStarted = true;
 				this.updateDisplay();
-				this.startBlink();
+				this.syncBlink();
 				this.ui.requestRender();
 			},
 			setArgsComplete: () => {
@@ -165,10 +170,8 @@ export class ReadGroupComponent extends Container {
 			updateResult: (result, isPartial = false) => {
 				entry.result = result;
 				entry.isPartial = isPartial;
-				if (!this.isRunning()) {
-					this.stopBlink();
-				}
 				this.updateDisplay();
+				this.syncBlink();
 			},
 			setExpanded: (expanded) => {
 				this.setExpanded(expanded);
@@ -179,6 +182,7 @@ export class ReadGroupComponent extends Container {
 		};
 		this.handles.push(handle);
 		this.updateDisplay();
+		this.syncBlink();
 		return handle;
 	}
 
@@ -198,12 +202,21 @@ export class ReadGroupComponent extends Container {
 		if (this.expanded === expanded) return;
 		this.expanded = expanded;
 		this.updateDisplay();
+		this.syncBlink();
 	}
 
 	setPreviewCollapsed(collapsed: boolean): void {
-		if (this.previewCollapsed === collapsed) return;
+		if (collapsed) {
+			this.shownIndex = Math.max(0, this.entries.length - 1);
+			this.shownSince = Date.now();
+		}
+		if (this.previewCollapsed === collapsed) {
+			this.syncBlink();
+			return;
+		}
 		this.previewCollapsed = collapsed;
 		this.updateDisplay();
+		this.syncBlink();
 	}
 
 	setOutputPad(outputPad: number): void {
@@ -231,18 +244,45 @@ export class ReadGroupComponent extends Container {
 	}
 
 	override render(width: number): readonly string[] {
-		if (this.argsPending) this.updateDisplay();
+		const now = Date.now();
+		const nextCurrent = this.expanded ? undefined : this.currentEntry(now);
+		if (this.argsPending || nextCurrent !== this.renderedCurrent) {
+			this.updateDisplay(now, nextCurrent);
+		}
+		if (!this.isBlinking()) {
+			this.stopBlink();
+		}
 		if (this.entries.length === 0) return [];
 		return super.render(width);
 	}
 
 	/**
-	 * The one call a collapsed group lists: the latest one still streaming or running, else the latest call,
-	 * until previews collapse at turn end.
+	 * Picks the single call shown in a collapsed group's rolling slot, holding each call for at least
+	 * `ROLLING_DWELL_MS` so fast reads and shell commands remain readable as they step past. Once caught up to
+	 * the newest call, falls back to any still-running earlier parallel call; folds to `undefined` once every
+	 * call has finished and previews collapse at turn end.
 	 */
-	private currentEntry(): ReadGroupEntry | undefined {
+	private currentEntry(now = Date.now()): ReadGroupEntry | undefined {
+		if (this.entries.length === 0) return undefined;
 		const unfinished = this.entries.findLast((entry) => !entry.result || entry.isPartial);
-		return unfinished ?? (this.previewCollapsed ? undefined : this.entries.at(-1));
+		if (!unfinished && this.previewCollapsed) return undefined;
+
+		if (this.shownIndex >= this.entries.length) this.shownIndex = this.entries.length - 1;
+		if (this.shownSince === undefined) {
+			this.shownSince = now;
+			return this.entries[this.shownIndex];
+		}
+		if (now - this.shownSince < ROLLING_DWELL_MS) {
+			return this.entries[this.shownIndex];
+		}
+		if (this.shownIndex < this.entries.length - 1) {
+			this.shownIndex += 1;
+			this.shownSince = now;
+			return this.entries[this.shownIndex];
+		}
+		const current = this.entries[this.shownIndex]!;
+		if (current.result && !current.isPartial && unfinished) return unfinished;
+		return current;
 	}
 
 	private hasAnyResult(): boolean {
@@ -257,12 +297,34 @@ export class ReadGroupComponent extends Container {
 		return this.entries.some((entry) => entry.executionStarted && (!entry.result || entry.isPartial));
 	}
 
+	private isRollingPending(): boolean {
+		return !this.expanded && !this.previewCollapsed && this.shownIndex < this.entries.length - 1;
+	}
+
+	private isBlinking(): boolean {
+		return this.isRunning() || this.isRollingPending();
+	}
+
+	private renderStatusBullet(): string {
+		if (!this.isBlinking()) return "";
+		const on = Math.floor(Date.now() / RUNNING_REFRESH_INTERVAL_MS) % 2 === 0;
+		return on ? theme.fg("dim", STATUS_BULLET) : "";
+	}
+
 	private isPreviewHidden(): boolean {
 		return this.previewCollapsed && !this.expanded;
 	}
 
+	private syncBlink(): void {
+		if (this.isBlinking()) {
+			this.startBlink();
+		} else {
+			this.stopBlink();
+		}
+	}
+
 	private startBlink(): void {
-		if (this.blinkInterval || !this.isRunning()) return;
+		if (this.blinkInterval || !this.isBlinking()) return;
 		this.blinkInterval = setInterval(() => this.ui.requestRender(), RUNNING_REFRESH_INTERVAL_MS);
 	}
 
@@ -330,7 +392,7 @@ export class ReadGroupComponent extends Container {
 
 	private formatEntryLine(entry: ReadGroupEntry): string {
 		const text = this.formatEntryTarget(entry);
-		if (this.expanded || !entry.result?.isError) return text;
+		if ((this.expanded && entry.kind !== "read") || !entry.result?.isError) return text;
 		const output = getRenderedTextOutput(entry.result, this.showImages);
 		if (entry.kind === "shell") {
 			// Shell output can be long and noisy; the collapsed line only says how the command ended.
@@ -382,33 +444,13 @@ export class ReadGroupComponent extends Container {
 			.join("\n");
 	}
 
-	private buildExpandedBody(entry: ReadGroupEntry, result: ToolExecutionResult): DynamicText | Text {
-		if (entry.kind !== "read") {
-			const output = getRenderedTextOutput(result, this.showImages).trimEnd();
-			const color = result.isError ? "error" : "toolOutput";
-			return new Text(output ? theme.fg(color, output) : theme.fg("dim", "(no output)"), 0, 0);
-		}
-		const resultText = entry.resultComponent ?? new DynamicText();
-		entry.resultComponent = resultText;
-		resultText.setBuilder((width) =>
-			formatReadResult(
-				entry.args,
-				{
-					content: result.content as (TextContent | ImageContent)[],
-					details: result.details as ReadToolDetails | undefined,
-				},
-				{ expanded: true, isPartial: entry.isPartial },
-				theme,
-				this.showImages,
-				this.cwd,
-				result.isError,
-				width,
-			),
-		);
-		return resultText;
+	private buildExpandedBody(result: ToolExecutionResult): Text {
+		const output = getRenderedTextOutput(result, this.showImages).trimEnd();
+		const color = result.isError ? "error" : "toolOutput";
+		return new Text(output ? theme.fg(color, output) : theme.fg("dim", "(no output)"), 0, 0);
 	}
 
-	private updateDisplay(): void {
+	private updateDisplay(now = Date.now(), precomputedCurrent?: ReadGroupEntry | undefined): void {
 		this.argsPending = false;
 		this.contentBox.setBgFn(undefined);
 		this.contentBox.setPaddingX(this.outputPad);
@@ -418,33 +460,55 @@ export class ReadGroupComponent extends Container {
 			this.callGutter.setChild(new Text(this.formatHeader(), 0, 0));
 			this.contentBox.addChild(this.callGutter);
 
-			const current = this.currentEntry();
-			for (const entry of this.entries) {
-				const fileChanges = this.formatFileChanges(entry);
-				if (!this.expanded && entry !== current && !entry.result?.isError && !fileChanges) continue;
+			const current = this.expanded
+				? undefined
+				: precomputedCurrent !== undefined
+					? precomputedCurrent
+					: this.currentEntry(now);
+			this.renderedCurrent = current;
+			const visibleEntries = this.entries
+				.map((entry) => ({ entry, fileChanges: this.formatFileChanges(entry) }))
+				.filter(
+					({ entry, fileChanges }) =>
+						this.expanded || entry === current || Boolean(entry.result?.isError) || Boolean(fileChanges),
+				);
+
+			for (const [index, { entry, fileChanges }] of visibleEntries.entries()) {
+				const isLast = index === visibleEntries.length - 1;
+				const branchMarker = () => `  ${theme.fg("dim", isLast ? FILE_BRANCH_LAST : FILE_BRANCH_MID)}`;
+				const trunkMarker = () => (isLast ? "" : `  ${theme.fg("dim", FILE_TRUNK)}`);
 				const fileGutter = new Gutter(
 					{
 						width: FILE_GUTTER_WIDTH,
-						marker: () => `  ${theme.fg("dim", FILE_BRANCH)}`,
+						marker: branchMarker,
+						continuation: trunkMarker,
 					},
 					new Text(this.formatEntryLine(entry), 0, 0),
 				);
 				this.contentBox.addChild(fileGutter);
 
-				if (this.expanded && entry.result) {
-					const body = this.buildExpandedBody(entry, entry.result);
-					this.contentBox.addChild(new Gutter({ width: FILE_GUTTER_WIDTH, marker: () => "" }, body));
-				} else {
+				if (this.expanded && entry.result && entry.kind !== "read") {
+					const body = this.buildExpandedBody(entry.result);
+					this.contentBox.addChild(
+						new Gutter({ width: FILE_GUTTER_WIDTH, marker: trunkMarker, continuation: trunkMarker }, body),
+					);
+				} else if (!this.expanded) {
 					const tail = entry === current ? this.formatShellPreview(entry) : undefined;
 					if (tail) {
 						this.contentBox.addChild(
-							new Gutter({ width: FILE_GUTTER_WIDTH, marker: () => "" }, new Text(tail, 0, 0)),
+							new Gutter(
+								{ width: FILE_GUTTER_WIDTH, marker: trunkMarker, continuation: trunkMarker },
+								new Text(tail, 0, 0),
+							),
 						);
 					}
 				}
 				if (fileChanges) {
 					this.contentBox.addChild(
-						new Gutter({ width: FILE_GUTTER_WIDTH, marker: () => "" }, new Text(fileChanges, 0, 0)),
+						new Gutter(
+							{ width: FILE_GUTTER_WIDTH, marker: trunkMarker, continuation: trunkMarker },
+							new Text(fileChanges, 0, 0),
+						),
 					);
 				}
 			}

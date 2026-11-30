@@ -6,6 +6,8 @@ export interface GutterOptions {
 	width: number;
 	/** Marker for the first line, e.g. a status bullet. Re-read on every render. */
 	marker: () => string;
+	/** Marker for wrapped or subsequent lines (defaults to blank). Re-read on every render. */
+	continuation?: () => string;
 }
 
 /**
@@ -22,10 +24,12 @@ export class Gutter implements Component {
 	private childHeight = 0;
 	private readonly gutterWidth: number;
 	private readonly marker: () => string;
+	private readonly continuation: (() => string) | undefined;
 
 	constructor(options: GutterOptions, child?: Component) {
 		this.gutterWidth = Math.max(1, options.width);
 		this.marker = options.marker;
+		this.continuation = options.continuation;
 		this.setChild(child);
 	}
 
@@ -69,10 +73,11 @@ export class Gutter implements Component {
 			return [];
 		}
 
-		const indent = " ".repeat(this.gutterWidth);
 		const marker = this.marker();
 		const firstPrefix = marker + " ".repeat(Math.max(0, this.gutterWidth - visibleWidth(marker)));
+		const cont = this.continuation?.() ?? "";
+		const restPrefix = cont + " ".repeat(Math.max(0, this.gutterWidth - visibleWidth(cont)));
 
-		return lines.slice(start).map((line, index) => (index === 0 ? firstPrefix : indent) + line);
+		return lines.slice(start).map((line, index) => (index === 0 ? firstPrefix : restPrefix) + line);
 	}
 }
