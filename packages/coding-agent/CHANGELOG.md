@@ -14,7 +14,7 @@
 - The end-of-turn status shows total elapsed time and generation speed without a separate time-to-first-token value
 - A finished `write` shows `Wrote N lines to <path>` followed by the file's first 10 lines, numbered and highlighted, with the rest behind the expand key; the call row shows the file only while it streams
 - A running tool's status bullet blinks between dim and blank instead of alternating colors
-- Activity groups (`read`, `ls`, `grep`, `find`, shell) show one `└─` line for the latest unfinished call, replaced in place by the next call, instead of one line per call; a finished group is its summary header with `(ctrl+o to expand)` plus any failed calls, whatever `collapseToolOutput` is set to, and a shell command's output tail shows only while it runs
+- Activity groups (`read`, `ls`, `grep`, `find`, shell) show one `└─` line for the latest call, replaced in place by the next call, instead of one line per call; a shell command's output tail stays under it until the turn ends, when the group folds into its summary header with `(ctrl+o to expand)` (with `collapseToolOutput` on); failed calls stay listed
 
 ### Fixed
 

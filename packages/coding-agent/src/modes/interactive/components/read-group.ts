@@ -83,11 +83,11 @@ interface ReadGroupEntry {
 /**
  * Compact grouped display for consecutive built-in exploration calls (`read`, `ls`, `grep`, `find`, shell).
  *
- * Shows one summary header such as `Read 2 files, listed 1 directory, ran 3 shell commands`. While the group
- * runs, a single `└─ <target>` line below it shows the latest unfinished call and is replaced in place by the
- * next one, so a burst of calls does not scroll the chat; a running shell command also shows the tail of its
- * live output. A finished group is the header plus one line per failed call and per shell command that changed
- * files in the git work tree, which shows each file's diff like an edit does. The whole group expands to every
+ * Shows one summary header such as `Read 2 files, listed 1 directory, ran 3 shell commands` and a single
+ * `└─ <target>` line for the latest call, replaced in place by the next one, so a burst of calls does not scroll
+ * the chat; a shell command also shows the tail of its output. That line stays until previews collapse at turn
+ * end (`collapseToolOutput`), which folds the group into its header. Failed calls and shell commands that changed
+ * files in the git work tree, with each file's diff like an edit shows, stay listed. The whole group expands to every
  * call with full results when toggled via `Ctrl+O` or mouse click. Any assistant text between calls starts a
  * new group, so a model that narrates its steps gets one summary line per step.
  */
@@ -236,9 +236,13 @@ export class ReadGroupComponent extends Container {
 		return super.render(width);
 	}
 
-	/** The latest call still streaming or running: the one line a collapsed group shows while it works. */
+	/**
+	 * The one call a collapsed group lists: the latest one still streaming or running, else the latest call,
+	 * until previews collapse at turn end.
+	 */
 	private currentEntry(): ReadGroupEntry | undefined {
-		return this.entries.findLast((entry) => !entry.result || entry.isPartial);
+		const unfinished = this.entries.findLast((entry) => !entry.result || entry.isPartial);
+		return unfinished ?? (this.previewCollapsed ? undefined : this.entries.at(-1));
 	}
 
 	private hasAnyResult(): boolean {
@@ -341,9 +345,9 @@ export class ReadGroupComponent extends Container {
 		return `${text} ${theme.fg("error", summary)}`;
 	}
 
-	/** Tail of a running shell command's output, so long commands show progress without filling the screen. */
+	/** Tail of the current shell command's output, so long commands show progress without filling the screen. */
 	private formatShellPreview(entry: ReadGroupEntry): string | undefined {
-		if (entry.kind !== "shell" || !entry.result || !entry.isPartial) return undefined;
+		if (entry.kind !== "shell" || !entry.result) return undefined;
 		const lines = getRenderedTextOutput(entry.result, false)
 			.split("\n")
 			.filter((line) => line.trim().length > 0);
@@ -431,7 +435,7 @@ export class ReadGroupComponent extends Container {
 					const body = this.buildExpandedBody(entry, entry.result);
 					this.contentBox.addChild(new Gutter({ width: FILE_GUTTER_WIDTH, marker: () => "" }, body));
 				} else {
-					const tail = this.formatShellPreview(entry);
+					const tail = entry === current ? this.formatShellPreview(entry) : undefined;
 					if (tail) {
 						this.contentBox.addChild(
 							new Gutter({ width: FILE_GUTTER_WIDTH, marker: () => "" }, new Text(tail, 0, 0)),

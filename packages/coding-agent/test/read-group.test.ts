@@ -263,9 +263,13 @@ describe("ReadGroupComponent", () => {
 		const doneOutput = renderComponent(group);
 		expect(doneOutput).toContain("Read 2 files (ctrl+o to expand)");
 		expect(doneOutput).not.toContain("Reading 2 files...");
-		expect(doneOutput).not.toContain("└─");
+		// The latest call stays listed until previews collapse at turn end.
+		expect(doneOutput).not.toContain("src/a.ts");
+		expect(doneOutput).toContain("└─ src/b.ts");
 		expect(doneOutput).not.toContain("FIRST_FILE_BODY");
 		expect(doneOutput).not.toContain("SECOND_FILE_BODY");
+		group.setPreviewCollapsed(true);
+		expect(renderComponent(group)).not.toContain("└─");
 		const renderedLines = group.render(120);
 		// The header is a dim status line in the assistant text column: no status bullet, bold counts.
 		expect(renderedLines.some((line) => stripAnsi(line).includes("⏺"))).toBe(false);
@@ -317,6 +321,9 @@ describe("ReadGroupComponent", () => {
 			{ content: [{ type: "text", text: "FAILED_OUTPUT\n\nCommand exited with code 2" }], isError: true },
 			false,
 		);
+		// The failed command is the latest call, so its output tail shows until previews collapse.
+		expect(renderComponent(group)).toContain("FAILED_OUTPUT");
+		group.setPreviewCollapsed(true);
 		const done = renderComponent(group);
 		expect(done).toContain("Read 1 file, listed 1 directory, searched for 2 patterns, ran 1 shell command");
 		expect(done).not.toContain("...");
@@ -332,7 +339,7 @@ describe("ReadGroupComponent", () => {
 		group.dispose();
 	});
 
-	it("drops a shell preview when the command finishes and marks failures without exit codes", () => {
+	it("keeps the latest shell command's output tail until previews collapse and marks failures without exit codes", () => {
 		const ui = createFakeTui();
 		const group = new ReadGroupComponent({ showImages: false }, ui, "/repo");
 		const bash = group.addCall("b1", { command: "echo hi" }, "bash");
@@ -343,17 +350,24 @@ describe("ReadGroupComponent", () => {
 
 		bash.updateResult({ content: [{ type: "text", text: "SHELL_OUT" }], isError: false });
 		expect(renderComponent(group)).toContain("Ran 1 shell command");
-		expect(renderComponent(group)).not.toContain("SHELL_OUT");
+		expect(renderComponent(group)).toContain("└─ $ echo hi");
+		expect(renderComponent(group)).toContain("SHELL_OUT");
+
+		// A newer call replaces the line and its tail.
 
 		const failing = group.addCall("b2", { command: "false" }, "bash");
 		failing.updateResult({ content: [{ type: "text", text: "Operation aborted" }], isError: true });
 		expect(renderComponent(group)).toContain("Ran 2 shell commands");
 		expect(renderComponent(group)).toContain("└─ $ false failed");
+		expect(renderComponent(group)).not.toContain("SHELL_OUT");
 
+		group.setPreviewCollapsed(true);
+		expect(renderComponent(group)).not.toContain("└─ $ echo hi");
+		expect(renderComponent(group)).toContain("└─ $ false failed");
 		group.dispose();
 	});
 
-	it("shows only the latest unfinished call and keeps failures listed once the group finishes", () => {
+	it("lists only the latest call besides failures and folds into the header when previews collapse", () => {
 		const ui = createFakeTui();
 		const group = new ReadGroupComponent({ showImages: false }, ui, "/repo");
 		const read = group.addCall("r1", { path: "src/a.ts" }, "read");
@@ -373,8 +387,9 @@ describe("ReadGroupComponent", () => {
 		expect(during).toContain("TICK");
 		expect(during).toContain("└─ $ false exit 1");
 
-		// Finished: successful calls fold into the header; the failure stays visible.
+		// Finished: the latest call (the failure) stays; turn end folds the rest into the header.
 		bash.updateResult({ content: [{ type: "text", text: "TICK\nCommand exited with code 0" }], isError: false });
+		group.setPreviewCollapsed(true);
 		const folded = renderComponent(group);
 		expect(folded).toContain("Read 1 file, ran 2 shell commands (ctrl+o to expand)");
 		expect(folded).not.toContain("└─ src/a.ts");
@@ -404,6 +419,7 @@ describe("ReadGroupComponent", () => {
 		quiet.markExecutionStarted();
 		quiet.updateResult({ content: [{ type: "text", text: "clean" }], isError: false });
 
+		group.setPreviewCollapsed(true);
 		const collapsed = renderComponent(group);
 		expect(collapsed).toContain("Ran 2 shell commands");
 		expect(collapsed).toContain("└─ $ sed -i '' s/old/new/ src/a.ts");
