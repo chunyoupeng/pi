@@ -187,7 +187,9 @@ export class ReadGroupComponent extends Container {
 	}
 
 	seal(): void {
+		if (this.sealed) return;
 		this.sealed = true;
+		this.syncBlink();
 	}
 
 	isSealed(): boolean {
@@ -302,7 +304,7 @@ export class ReadGroupComponent extends Container {
 	}
 
 	private isBlinking(): boolean {
-		return this.isRunning() || this.isRollingPending();
+		return this.isRunning() || this.isRollingPending() || (!this.sealed && !this.previewCollapsed);
 	}
 
 	private renderStatusBullet(): string {
@@ -326,6 +328,7 @@ export class ReadGroupComponent extends Container {
 	private startBlink(): void {
 		if (this.blinkInterval || !this.isBlinking()) return;
 		this.blinkInterval = setInterval(() => this.ui.requestRender(), RUNNING_REFRESH_INTERVAL_MS);
+		this.blinkInterval.unref?.();
 	}
 
 	private stopBlink(): void {

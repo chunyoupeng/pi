@@ -272,6 +272,12 @@ describe("ReadGroupComponent", () => {
 			expect(renderComponent(group)).not.toContain("FIRST_FILE_BODY");
 
 			second.updateResult({ content: [{ type: "text", text: "SECOND_FILE_BODY" }], isError: false });
+			vi.advanceTimersByTime(500);
+			// While still open (unsealed), keeps blinking until the next non-groupable tool, text, or turn end.
+			const stillActiveLines = group.render(120);
+			expect(stillActiveLines.find((line) => stripAnsi(line).includes("Read 2 files"))).toContain(
+				theme.fg("dim", "⏺"),
+			);
 			const doneOutput = renderComponent(group);
 			expect(doneOutput).toContain("Read 2 files (ctrl+o to expand)");
 			expect(doneOutput).not.toContain("Reading 2 files...");
@@ -280,6 +286,8 @@ describe("ReadGroupComponent", () => {
 			expect(doneOutput).toContain("└─ src/b.ts");
 			expect(doneOutput).not.toContain("FIRST_FILE_BODY");
 			expect(doneOutput).not.toContain("SECOND_FILE_BODY");
+			group.seal();
+			expect(group.render(120).some((line) => stripAnsi(line).includes("⏺"))).toBe(false);
 			group.setPreviewCollapsed(true);
 			expect(renderComponent(group)).not.toContain("└─");
 			const renderedLines = group.render(120);
@@ -554,6 +562,7 @@ describe("ReadGroupComponent", () => {
 			bad.updateResult({ content: [{ type: "text", text: "ENOENT: no such file\nstack line" }], isError: true });
 
 			vi.advanceTimersByTime(500);
+			group.seal();
 			const rendered = group.render(120);
 			expect(rendered.some((line) => stripAnsi(line).includes("⏺"))).toBe(false);
 			expect(rendered.find((line) => stripAnsi(line).includes("src/missing.ts"))).toContain(

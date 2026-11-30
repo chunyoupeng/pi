@@ -618,8 +618,14 @@ function findJoinableGroup<T extends ReadGroupComponent | CodemodeGroupComponent
 }
 
 function sealActiveToolGroups(chatContainer: Container): void {
-	findJoinableGroup(chatContainer, ReadGroupComponent)?.seal();
-	findJoinableGroup(chatContainer, CodemodeGroupComponent)?.seal();
+	for (let i = chatContainer.children.length - 1; i >= 0; i--) {
+		const child = chatContainer.children[i];
+		if (child instanceof ReadGroupComponent && !child.isSealed()) {
+			child.seal();
+		} else if (child instanceof CodemodeGroupComponent && !child.isSealed()) {
+			child.seal();
+		}
+	}
 }
 
 function addToolCallToChat(
@@ -643,6 +649,7 @@ function addToolCallToChat(
 		return group.addCall(toolCallId, args, toolName);
 	}
 	if (isDefaultCodemodeTool(toolName, toolDefinition)) {
+		findJoinableGroup(chatContainer, ReadGroupComponent)?.seal();
 		let group = findJoinableGroup(chatContainer, CodemodeGroupComponent);
 		if (!group) {
 			group = new CodemodeGroupComponent(options, ui, cwd);
@@ -651,6 +658,7 @@ function addToolCallToChat(
 		}
 		return group.addCall(toolCallId, args, toolDefinition);
 	}
+	sealActiveToolGroups(chatContainer);
 	const component = new ToolExecutionComponent(toolName, toolCallId, args, options, toolDefinition, ui, cwd);
 	component.setExpanded(expanded);
 	chatContainer.addChild(component);
@@ -4141,6 +4149,9 @@ export class InteractiveMode {
 				if (this.streamingComponent && event.message.role === "assistant") {
 					this.streamingMessage = event.message;
 					this.streamingComponent.updateContent(this.streamingMessage, true);
+					if (this.streamingComponent.hasVisibleContent()) {
+						sealActiveToolGroups(this.chatContainer);
+					}
 					this.updateLiveOutputTokens(this.streamingMessage);
 
 					for (const content of this.streamingMessage.content) {
@@ -4214,6 +4225,9 @@ export class InteractiveMode {
 					}
 					this.streamingComponent.setStreaming(false);
 					this.streamingComponent.updateContent(this.streamingMessage, false);
+					if (this.streamingComponent.hasVisibleContent()) {
+						sealActiveToolGroups(this.chatContainer);
+					}
 
 					if (this.streamingMessage.stopReason === "aborted" || this.streamingMessage.stopReason === "error") {
 						if (!errorMessage) {
@@ -4971,6 +4985,9 @@ export class InteractiveMode {
 		}
 
 		flushStreamedEntries();
+		if (renderedPendingTools.size === 0) {
+			sealActiveToolGroups(this.chatContainer);
+		}
 		for (const [toolCallId, component] of renderedPendingTools) {
 			this.pendingTools.set(toolCallId, component);
 			this.turnTools.add(component);
