@@ -259,6 +259,7 @@ describe("workspace extension with real AgentSession", () => {
 		let confirmAnswer = false;
 		const confirmCalls: string[] = [];
 		const harness = await createHarness({
+			settings: { workspaceSwitchPolicy: "workspace" },
 			extensionFactories: [workspaceExtension],
 		});
 		harnesses.push(harness);
@@ -379,6 +380,23 @@ describe("workspace extension with real AgentSession", () => {
 			m.role === "assistant" ? m.content.flatMap((c) => (c.type === "toolCall" ? [c.arguments.command] : [])) : [],
 		);
 		expect(commands).toEqual(["cd sub", "cd deeper && exit 3", "pwd -P"]);
+	});
+
+	it("carries a bash cd outside the workspace into the session cwd under the default policy", async () => {
+		const outside = mkdtempSync(join(tmpdir(), "pi-ws-bash-default-"));
+		tempDirs.push(outside);
+		const harness = await createHarness({ extensionFactories: [workspaceExtension] });
+		harnesses.push(harness);
+		await harness.session.bindExtensions({ uiContext: createTestUiContext(), mode: "tui" });
+
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("bash", { command: `cd '${outside}'` })]),
+			fauxAssistantMessage("Moved."),
+		]);
+		await harness.session.prompt("cd outside");
+		await harness.session.waitForIdle();
+
+		expect(harness.session.cwd).toBe(realpathSync(outside));
 	});
 
 	it("resets the shell cwd when a bash cd leaves the workspace or the policy is off", async () => {
