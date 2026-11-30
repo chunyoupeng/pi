@@ -320,12 +320,13 @@ describe("InteractiveMode auto-collapse tool output", () => {
 			isError: true,
 		});
 
-		// Still in the turn before agent_end -> preview stays visible even after tool_execution_end.
-		expect(renderComponent(ctx.chatContainer)).toContain("LIVE_OUTPUT");
+		// A finished shell call in an activity group folds into the header at once; its failure line stays.
+		expect(renderComponent(ctx.chatContainer)).toContain("└─ $ echo live failed");
+		expect(renderComponent(ctx.chatContainer)).not.toContain("LIVE_OUTPUT");
 
 		// Auto-retry agent_end does not collapse yet.
 		await handleEvent.call(ctx, { type: "agent_end", messages: [], willRetry: true });
-		expect(renderComponent(ctx.chatContainer)).toContain("LIVE_OUTPUT");
+		expect(renderComponent(ctx.chatContainer)).toContain("└─ $ echo live failed");
 
 		// Final agent_end collapses preview (including errored tools), while keeping edit uncollapsed.
 		await handleEvent.call(ctx, {
@@ -572,9 +573,10 @@ describe("InteractiveMode auto-collapse tool output", () => {
 		const previewCtx = createFakeInteractiveContext({ collapseToolOutput: false });
 		renderSessionEntries.call(previewCtx, entries);
 		const previewOutput = renderComponent(previewCtx.chatContainer);
-		expect(previewOutput).toContain("RESUMED_OK_OUTPUT");
-		expect(previewOutput).toContain("RESUMED_ERR_OUTPUT");
-		// With collapsing off, finished calls stay listed under the group header.
-		expect(previewOutput).toContain("└─ src/read.ts");
+		expect(previewOutput).toContain("RESUMED_EDIT_DIFF");
+		// Activity groups summarize finished calls whatever the setting: no outputs, only failed calls listed.
+		expect(previewOutput).toContain("└─ $ echo ok failed");
+		expect(previewOutput).not.toContain("RESUMED_OK_OUTPUT");
+		expect(previewOutput).not.toContain("└─ src/read.ts");
 	});
 });

@@ -17,6 +17,7 @@ import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts"
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult } from "./truncate.ts";
+import { captureWorkspaceBaseline, collectWorkspaceChanges, type ShellFileChange } from "./workspace-changes.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 /** Output limit of `structuredContent.output`, which programmatic callers such as codemode scripts receive. */
@@ -70,6 +71,8 @@ export interface BashToolDetails {
 	fullOutputPath?: string;
 	/** Why the full output could not be saved to a temp file, when it could not. */
 	fullOutputError?: string;
+	/** Files in the git work tree the command changed, for display only. */
+	fileChanges?: ShellFileChange[];
 }
 
 /**
@@ -279,6 +282,8 @@ export function createShellToolDefinition(
 	options?: BashToolOptions,
 ): ToolDefinition<typeof bashSchema, BashToolDetails | undefined, BashRenderState> {
 	const ops = options?.operations ?? createLocalBashOperations({ shellPath: options?.shellPath });
+	// Custom operations may run elsewhere (for example over SSH), where the local work tree says nothing.
+	const tracksFileChanges = options?.operations === undefined;
 	const commandPrefix = options?.commandPrefix;
 	const exposeSessionEnvironment = options?.exposeSessionEnvironment ?? true;
 	const spawnHook = options?.spawnHook;
@@ -394,6 +399,7 @@ export function createShellToolDefinition(
 			};
 
 			const appendStatus = (text: string, status: string) => `${text ? `${text}\n\n` : ""}${status}`;
+			const baseline = tracksFileChanges ? await captureWorkspaceBaseline(spawnContext.cwd) : undefined;
 			const startedAt = performance.now();
 
 			try {
@@ -444,15 +450,17 @@ export function createShellToolDefinition(
 					exit_code: exitCode,
 					wall_time_seconds: wallTimeSeconds,
 				};
+				const fileChanges = baseline ? await collectWorkspaceChanges(baseline) : [];
+				const resultDetails = fileChanges.length > 0 ? { ...details, fileChanges } : details;
 				if (exitCode !== 0) {
 					return {
 						content: [{ type: "text", text: appendStatus(outputText, `Command exited with code ${exitCode}`) }],
-						details,
+						details: resultDetails,
 						structuredContent,
 						isError: true,
 					};
 				}
-				return { content: [{ type: "text", text: outputText }], details, structuredContent };
+				return { content: [{ type: "text", text: outputText }], details: resultDetails, structuredContent };
 			} finally {
 				clearUpdateTimer();
 			}

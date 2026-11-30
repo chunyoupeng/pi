@@ -158,7 +158,7 @@ function buildEditCallComponent(
 	return component;
 }
 /** `Added 3 lines, removed 1 line` for a display diff, whose changed lines start with `+` or `-`. */
-function formatDiffSummary(diff: string, theme: Theme): string {
+export function formatDiffSummary(diff: string, theme: Theme): string {
 	let added = 0;
 	let removed = 0;
 	for (const line of diff.split("\n")) {

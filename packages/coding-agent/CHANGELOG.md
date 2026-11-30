@@ -4,14 +4,17 @@
 
 ### Added
 
+- A local `bash` or `powershell` command that changes files in the git work tree shows each changed file with an `Added N lines, removed M lines` summary and its diff under the command, found by comparing `git status` and file contents before and after the command; the first 10 diff lines show until the group is expanded, and the command stays listed in its activity group
 - The working status shows how long the last thinking run took ("thought for 3s") for 2 seconds after it ends; a tool call, tool execution, or remote tool row clears it at once
 - A `cd` in a `bash` command now carries over to the session's working directory, the way an interactive shell keeps its directory, when `workspaceSwitchPolicy` allows the switch without confirmation; otherwise the result says the shell cwd was reset
 
 ### Changed
 
+- `workspaceSwitchPolicy` now defaults to `"allow"`: the agent switches directories, through `switch_workspace` or a `cd` in `bash`, without asking; set `"workspace"` to confirm switches outside the launch directory
 - The end-of-turn status shows total elapsed time and generation speed without a separate time-to-first-token value
 - A finished `write` shows `Wrote N lines to <path>` followed by the file's first 10 lines, numbered and highlighted, with the rest behind the expand key; the call row shows the file only while it streams
 - A running tool's status bullet blinks between dim and blank instead of alternating colors
+- Activity groups (`read`, `ls`, `grep`, `find`, shell) show one `└─` line for the latest unfinished call, replaced in place by the next call, instead of one line per call; a finished group is its summary header with `(ctrl+o to expand)` plus any failed calls, whatever `collapseToolOutput` is set to, and a shell command's output tail shows only while it runs
 
 ### Fixed
 

@@ -1,8 +1,16 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
-import { Container, type MarkdownTheme, Text, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import {
+	Container,
+	type MarkdownTheme,
+	setKeybindings,
+	Text,
+	type TUI,
+	type TuiMouseEvent,
+} from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "../src/core/agent-session.ts";
+import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { SessionEntry } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { type ToolRenderers, withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
@@ -73,6 +81,9 @@ type FakeInteractiveContext = {
 	addToolOutputDivider: () => void;
 	addToolOutputDividerBefore: (component: unknown) => void;
 	clearStatusIndicator(kind?: string): void;
+	resetThinkingStatus(): void;
+	applyThinkingTransition(event: unknown): void;
+	endThinkingRun(): boolean;
 	clearLiveOutputTokens(): void;
 	startRequestInputPhase(): void;
 	isFirstOutputTokenEvent(event: unknown): boolean;
@@ -158,6 +169,9 @@ function createFakeInteractiveContext(options?: {
 		addToolOutputDivider: proto.addToolOutputDivider,
 		addToolOutputDividerBefore: proto.addToolOutputDividerBefore,
 		clearStatusIndicator: vi.fn(),
+		resetThinkingStatus: vi.fn(),
+		applyThinkingTransition: vi.fn(),
+		endThinkingRun: () => false,
 		clearLiveOutputTokens: vi.fn(),
 		startRequestInputPhase: vi.fn(),
 		isFirstOutputTokenEvent: () => false,
@@ -215,9 +229,10 @@ function createEntries(messages: AgentMessage[]): SessionEntry[] {
 describe("ReadGroupComponent", () => {
 	beforeAll(() => {
 		initTheme("dark");
+		setKeybindings(new KeybindingsManager());
 	});
 
-	it("renders Reading N files... while in progress and Read N files on completion without body preview", () => {
+	it("renders Reading N files... with one rolling call line, then Read N files without body preview", () => {
 		const ui = createFakeTui();
 		const group = new ReadGroupComponent({ showImages: false }, ui, "/repo");
 
@@ -225,12 +240,19 @@ describe("ReadGroupComponent", () => {
 		first.markExecutionStarted();
 		expect(renderComponent(group)).toContain("Reading 1 file...");
 		expect(renderComponent(group)).toContain("└─ src/a.ts:1-20");
+		const firstFileLine = group.render(120).find((line) => stripAnsi(line).includes("src/a.ts:1-20"));
+		expect(firstFileLine).toContain(theme.fg("muted", "src/a.ts"));
+		expect(firstFileLine).toContain(theme.fg("muted", ":1-20"));
+		expect(firstFileLine).not.toContain(theme.getFgAnsi("accent"));
+		expect(firstFileLine).not.toContain(theme.getFgAnsi("warning"));
 
+		// The next call replaces the previous one's line instead of adding a line.
 		const second = group.addCall("r2", { path: "src/b.ts" });
 		second.markExecutionStarted();
 		expect(renderComponent(group)).toContain("Reading 2 files...");
-		expect(renderComponent(group)).toContain("└─ src/a.ts:1-20");
+		expect(renderComponent(group)).not.toContain("src/a.ts");
 		expect(renderComponent(group)).toContain("└─ src/b.ts");
+		expect(group.render(120).filter((line) => stripAnsi(line).includes("└─"))).toHaveLength(1);
 
 		first.updateResult({ content: [{ type: "text", text: "FIRST_FILE_BODY" }], isError: false });
 		// Still in progress until second finishes
@@ -239,10 +261,9 @@ describe("ReadGroupComponent", () => {
 
 		second.updateResult({ content: [{ type: "text", text: "SECOND_FILE_BODY" }], isError: false });
 		const doneOutput = renderComponent(group);
-		expect(doneOutput).toContain("Read 2 files");
+		expect(doneOutput).toContain("Read 2 files (ctrl+o to expand)");
 		expect(doneOutput).not.toContain("Reading 2 files...");
-		expect(doneOutput).toContain("└─ src/a.ts:1-20");
-		expect(doneOutput).toContain("└─ src/b.ts");
+		expect(doneOutput).not.toContain("└─");
 		expect(doneOutput).not.toContain("FIRST_FILE_BODY");
 		expect(doneOutput).not.toContain("SECOND_FILE_BODY");
 		const renderedLines = group.render(120);
@@ -252,11 +273,6 @@ describe("ReadGroupComponent", () => {
 		expect(stripAnsi(headerLine).indexOf("Read")).toBe(3);
 		expect(headerLine).toContain(theme.fg("dim", theme.bold("2")));
 		expect(headerLine).not.toContain(theme.getFgAnsi("toolTitle"));
-		const firstFileLine = renderedLines.find((line) => stripAnsi(line).includes("src/a.ts:1-20"));
-		expect(firstFileLine).toContain(theme.fg("muted", "src/a.ts"));
-		expect(firstFileLine).toContain(theme.fg("muted", ":1-20"));
-		expect(firstFileLine).not.toContain(theme.getFgAnsi("accent"));
-		expect(firstFileLine).not.toContain(theme.getFgAnsi("warning"));
 
 		group.dispose();
 	});
@@ -288,10 +304,8 @@ describe("ReadGroupComponent", () => {
 
 		const running = renderComponent(group);
 		expect(running).toContain("Read 1 file, listed 1 directory, searched for 2 patterns, running 1 shell command...");
-		expect(running).toContain("└─ src/a.ts");
-		expect(running).toContain("└─ src");
-		expect(running).toContain("└─ /TODO/ in src");
-		expect(running).toContain("└─ *.test.ts in .");
+		expect(running).not.toContain("└─ src/a.ts");
+		expect(running).not.toContain("└─ /TODO/ in src");
 		expect(running).toContain("└─ $ npm test …");
 		// Live tail keeps the last four non-empty lines only.
 		expect(running).toContain("PROGRESS_8");
@@ -303,10 +317,10 @@ describe("ReadGroupComponent", () => {
 			{ content: [{ type: "text", text: "FAILED_OUTPUT\n\nCommand exited with code 2" }], isError: true },
 			false,
 		);
-		group.setPreviewCollapsed(true);
 		const done = renderComponent(group);
 		expect(done).toContain("Read 1 file, listed 1 directory, searched for 2 patterns, ran 1 shell command");
 		expect(done).not.toContain("...");
+		expect(done).not.toContain("└─ src/a.ts");
 		expect(done).toContain("└─ $ npm test … exit 2");
 		expect(done).not.toContain("FAILED_OUTPUT");
 
@@ -318,16 +332,17 @@ describe("ReadGroupComponent", () => {
 		group.dispose();
 	});
 
-	it("keeps a finished shell preview visible until previews collapse and marks failures without exit codes", () => {
+	it("drops a shell preview when the command finishes and marks failures without exit codes", () => {
 		const ui = createFakeTui();
 		const group = new ReadGroupComponent({ showImages: false }, ui, "/repo");
 		const bash = group.addCall("b1", { command: "echo hi" }, "bash");
 		bash.markExecutionStarted();
-		bash.updateResult({ content: [{ type: "text", text: "SHELL_OUT" }], isError: false });
-		expect(renderComponent(group)).toContain("Ran 1 shell command");
+		bash.updateResult({ content: [{ type: "text", text: "SHELL_OUT" }], isError: false }, true);
+		expect(renderComponent(group)).toContain("Running 1 shell command...");
 		expect(renderComponent(group)).toContain("SHELL_OUT");
 
-		group.setPreviewCollapsed(true);
+		bash.updateResult({ content: [{ type: "text", text: "SHELL_OUT" }], isError: false });
+		expect(renderComponent(group)).toContain("Ran 1 shell command");
 		expect(renderComponent(group)).not.toContain("SHELL_OUT");
 
 		const failing = group.addCall("b2", { command: "false" }, "bash");
@@ -338,7 +353,7 @@ describe("ReadGroupComponent", () => {
 		group.dispose();
 	});
 
-	it("lists every call during the turn and folds to the header when previews collapse at turn end", () => {
+	it("shows only the latest unfinished call and keeps failures listed once the group finishes", () => {
 		const ui = createFakeTui();
 		const group = new ReadGroupComponent({ showImages: false }, ui, "/repo");
 		const read = group.addCall("r1", { path: "src/a.ts" }, "read");
@@ -346,22 +361,22 @@ describe("ReadGroupComponent", () => {
 		read.markExecutionStarted();
 		bash.markExecutionStarted();
 		read.updateResult({ content: [{ type: "text", text: "BODY" }], isError: false });
-		bash.updateResult({ content: [{ type: "text", text: "TICK\nCommand exited with code 0" }], isError: false });
 		const failing = group.addCall("b2", { command: "false" }, "bash");
 		failing.updateResult({ content: [{ type: "text", text: "Command exited with code 1" }], isError: true });
+		bash.updateResult({ content: [{ type: "text", text: "TICK" }], isError: false }, true);
 
-		// During the turn, finished calls stay listed so the user can see what was read and run.
+		// While running: the failure stays listed and the one unfinished call shows its live tail.
 		const during = renderComponent(group);
-		expect(during).toContain("Read 1 file, ran 2 shell commands");
-		expect(during).toContain("└─ src/a.ts");
+		expect(during).toContain("Read 1 file, running 2 shell commands...");
+		expect(during).not.toContain("└─ src/a.ts");
 		expect(during).toContain("└─ $ npm test");
 		expect(during).toContain("TICK");
 		expect(during).toContain("└─ $ false exit 1");
 
-		// Turn end: successful calls fold away; the failure stays visible.
-		group.setPreviewCollapsed(true);
+		// Finished: successful calls fold into the header; the failure stays visible.
+		bash.updateResult({ content: [{ type: "text", text: "TICK\nCommand exited with code 0" }], isError: false });
 		const folded = renderComponent(group);
-		expect(folded).toContain("Read 1 file, ran 2 shell commands");
+		expect(folded).toContain("Read 1 file, ran 2 shell commands (ctrl+o to expand)");
 		expect(folded).not.toContain("└─ src/a.ts");
 		expect(folded).not.toContain("└─ $ npm test");
 		expect(folded).not.toContain("TICK");
@@ -371,6 +386,37 @@ describe("ReadGroupComponent", () => {
 		group.setExpanded(true);
 		expect(renderComponent(group)).toContain("└─ src/a.ts");
 		expect(renderComponent(group)).toContain("└─ $ npm test");
+		group.dispose();
+	});
+
+	it("keeps a finished shell command that changed files listed with each file's diff", () => {
+		const ui = createFakeTui();
+		const group = new ReadGroupComponent({ showImages: false }, ui, "/repo");
+		const diff = ["-1 old", "+1 new", ...Array.from({ length: 12 }, (_, i) => `+${i + 2} line ${i + 2}`)].join("\n");
+		const edit = group.addCall("b1", { command: "sed -i '' s/old/new/ src/a.ts" }, "bash");
+		edit.markExecutionStarted();
+		edit.updateResult({
+			content: [{ type: "text", text: "(no output)" }],
+			details: { fileChanges: [{ path: "/repo/src/a.ts", diff }] },
+			isError: false,
+		});
+		const quiet = group.addCall("b2", { command: "git status" }, "bash");
+		quiet.markExecutionStarted();
+		quiet.updateResult({ content: [{ type: "text", text: "clean" }], isError: false });
+
+		const collapsed = renderComponent(group);
+		expect(collapsed).toContain("Ran 2 shell commands");
+		expect(collapsed).toContain("└─ $ sed -i '' s/old/new/ src/a.ts");
+		expect(collapsed).not.toContain("└─ $ git status");
+		expect(collapsed).toContain("src/a.ts · Added 13 lines, removed 1 line");
+		expect(collapsed).toContain("line 9");
+		expect(collapsed).not.toContain("line 10");
+		expect(collapsed).toContain("... (4 more lines, ctrl+o to expand)");
+
+		group.setExpanded(true);
+		const expanded = renderComponent(group);
+		expect(expanded).toContain("line 13");
+		expect(expanded).not.toContain("more lines");
 		group.dispose();
 	});
 

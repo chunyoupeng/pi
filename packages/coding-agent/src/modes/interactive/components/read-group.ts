@@ -1,3 +1,4 @@
+import { isAbsolute, relative } from "node:path";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
 	Box,
@@ -10,6 +11,7 @@ import {
 	type TUI,
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
+import type { BashToolDetails } from "../../../core/tools/bash.ts";
 import type { ReadToolDetails } from "../../../core/tools/read.ts";
 import {
 	getTextOutput as getRenderedTextOutput,
@@ -17,11 +19,14 @@ import {
 	shortenPath,
 	str,
 } from "../../../core/tools/render-utils.ts";
+import { formatDiffSummary } from "../../../core/tools/renderers/edit.ts";
 import { formatReadResult, type ReadRenderArgs, styledReadLineRange } from "../../../core/tools/renderers/read.ts";
 import { ensurePngTranscoder } from "../../../utils/image-convert.ts";
 import { theme } from "../theme/theme.ts";
+import { renderDiff } from "./diff.ts";
 import { DynamicText } from "./dynamic-text.ts";
 import { Gutter } from "./gutter.ts";
+import { keyHint, keyText } from "./keybinding-hints.ts";
 import type { ToolCallHandle, ToolExecutionOptions, ToolExecutionResult } from "./tool-execution.ts";
 
 /** Re-render interval while a call runs, so live shell output and the header stay current. */
@@ -33,6 +38,8 @@ const ERROR_SUMMARY_MAX_WIDTH = 80;
 const SHELL_COMMAND_MAX_WIDTH = 100;
 /** Output lines shown under a shell command while its preview is visible. */
 const SHELL_PREVIEW_LINES = 4;
+/** Diff lines shown per file a shell command changed, until the group is expanded. */
+const FILE_CHANGE_PREVIEW_LINES = 10;
 
 /** What a grouped call did, which decides its verb and noun in the group header. */
 export type ActivityKind = "read" | "list" | "search" | "shell";
@@ -76,10 +83,13 @@ interface ReadGroupEntry {
 /**
  * Compact grouped display for consecutive built-in exploration calls (`read`, `ls`, `grep`, `find`, shell).
  *
- * Shows one summary header such as `Read 2 files, listed 1 directory, ran 3 shell commands` with one
- * `└─ <target>` line per call. A running shell command also shows the tail of its live output. The whole
- * group expands to full results when toggled via `Ctrl+O` or mouse click. Any assistant text between calls
- * starts a new group, so a model that narrates its steps gets one summary line per step.
+ * Shows one summary header such as `Read 2 files, listed 1 directory, ran 3 shell commands`. While the group
+ * runs, a single `└─ <target>` line below it shows the latest unfinished call and is replaced in place by the
+ * next one, so a burst of calls does not scroll the chat; a running shell command also shows the tail of its
+ * live output. A finished group is the header plus one line per failed call and per shell command that changed
+ * files in the git work tree, which shows each file's diff like an edit does. The whole group expands to every
+ * call with full results when toggled via `Ctrl+O` or mouse click. Any assistant text between calls starts a
+ * new group, so a model that narrates its steps gets one summary line per step.
  */
 export class ReadGroupComponent extends Container {
 	private readonly contentBox: Box;
@@ -226,12 +236,9 @@ export class ReadGroupComponent extends Container {
 		return super.render(width);
 	}
 
-	/**
-	 * Once previews collapse (turn end with `collapseToolOutput` on), successful calls drop out and a finished
-	 * group is just its header. During the turn every call stays listed; failed calls always stay listed.
-	 */
-	private isHiddenWhenCollapsed(entry: ReadGroupEntry): boolean {
-		return this.isPreviewHidden() && entry.result !== undefined && !entry.isPartial && !entry.result.isError;
+	/** The latest call still streaming or running: the one line a collapsed group shows while it works. */
+	private currentEntry(): ReadGroupEntry | undefined {
+		return this.entries.findLast((entry) => !entry.result || entry.isPartial);
 	}
 
 	private hasAnyResult(): boolean {
@@ -289,7 +296,9 @@ export class ReadGroupComponent extends Container {
 			return `${theme.fg("dim", `${shownVerb} `)}${theme.fg("dim", theme.bold(String(total)))}${theme.fg("dim", ` ${noun}`)}`;
 		});
 		const suffix = this.isInProgress() ? theme.fg("dim", "...") : "";
-		return `${parts.join(theme.fg("dim", ", "))}${suffix}`;
+		const hint =
+			!this.expanded && this.hasAnyResult() ? theme.fg("dim", ` (${keyText("app.tools.expand")} to expand)`) : "";
+		return `${parts.join(theme.fg("dim", ", "))}${suffix}${hint}`;
 	}
 
 	private formatEntryTarget(entry: ReadGroupEntry): string {
@@ -332,13 +341,9 @@ export class ReadGroupComponent extends Container {
 		return `${text} ${theme.fg("error", summary)}`;
 	}
 
-	/**
-	 * Tail of a shell command's output while it runs, and until the turn's previews collapse
-	 * (never, with `collapseToolOutput` off), so long commands show progress without filling the screen.
-	 */
+	/** Tail of a running shell command's output, so long commands show progress without filling the screen. */
 	private formatShellPreview(entry: ReadGroupEntry): string | undefined {
-		if (entry.kind !== "shell" || !entry.result) return undefined;
-		if (this.isPreviewHidden() && !entry.isPartial) return undefined;
+		if (entry.kind !== "shell" || !entry.result || !entry.isPartial) return undefined;
 		const lines = getRenderedTextOutput(entry.result, false)
 			.split("\n")
 			.filter((line) => line.trim().length > 0);
@@ -347,6 +352,29 @@ export class ReadGroupComponent extends Container {
 		return lines
 			.slice(-SHELL_PREVIEW_LINES)
 			.map((line) => theme.fg(color, line))
+			.join("\n");
+	}
+
+	/** Each file a finished shell command changed: path, `Added N lines` summary and its diff. */
+	private formatFileChanges(entry: ReadGroupEntry): string | undefined {
+		if (entry.kind !== "shell" || entry.isPartial) return undefined;
+		const changes = (entry.result?.details as BashToolDetails | undefined)?.fileChanges;
+		if (!changes || changes.length === 0) return undefined;
+		return changes
+			.map((change) => {
+				const lines = change.diff.split("\n");
+				const shown = this.expanded ? lines : lines.slice(0, FILE_CHANGE_PREVIEW_LINES);
+				const hidden = lines.length - shown.length;
+				// Shown relative to the session cwd when inside it, like the paths a model passes to edit.
+				const inCwd = relative(this.cwd, change.path);
+				const shownPath = inCwd && !inCwd.startsWith("..") && !isAbsolute(inCwd) ? inCwd : change.path;
+				const header = `${renderToolPath(shownPath, theme, this.cwd, { color: "muted" })}${theme.fg("dim", " · ")}${formatDiffSummary(change.diff, theme)}`;
+				const hint =
+					hidden > 0
+						? `\n${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`
+						: "";
+				return `${header}\n${renderDiff(shown.join("\n"), { filePath: change.path })}${hint}`;
+			})
 			.join("\n");
 	}
 
@@ -386,8 +414,10 @@ export class ReadGroupComponent extends Container {
 			this.callGutter.setChild(new Text(this.formatHeader(), 0, 0));
 			this.contentBox.addChild(this.callGutter);
 
+			const current = this.currentEntry();
 			for (const entry of this.entries) {
-				if (this.isHiddenWhenCollapsed(entry)) continue;
+				const fileChanges = this.formatFileChanges(entry);
+				if (!this.expanded && entry !== current && !entry.result?.isError && !fileChanges) continue;
 				const fileGutter = new Gutter(
 					{
 						width: FILE_GUTTER_WIDTH,
@@ -407,6 +437,11 @@ export class ReadGroupComponent extends Container {
 							new Gutter({ width: FILE_GUTTER_WIDTH, marker: () => "" }, new Text(tail, 0, 0)),
 						);
 					}
+				}
+				if (fileChanges) {
+					this.contentBox.addChild(
+						new Gutter({ width: FILE_GUTTER_WIDTH, marker: () => "" }, new Text(fileChanges, 0, 0)),
+					);
 				}
 			}
 		}
