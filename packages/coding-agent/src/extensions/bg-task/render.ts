@@ -220,13 +220,15 @@ export function renderBgToolResult(
 	theme: Theme,
 ): Text {
 	const details = result.details;
-	if (!details) {
+	const fallbackText = (): Text => {
 		const first = result.content[0];
 		return new Text(first?.type === "text" && first.text ? first.text : "", 0, 0);
-	}
-
-	if (details.error) {
+	};
+	if (details?.error) {
 		return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
+	}
+	if (!details?.action) {
+		return fallbackText();
 	}
 
 	const renderList = (list: readonly BgTaskSnapshot[]): Text => {
@@ -273,6 +275,8 @@ export function renderBgToolResult(
 			const count = details.clearedCount ?? 0;
 			return new Text(theme.fg("dim", `Cleared ${count} finished task${count === 1 ? "" : "s"}`), 0, 0);
 		}
+		default:
+			return fallbackText();
 	}
 }
 

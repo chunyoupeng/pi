@@ -96,13 +96,15 @@ export function renderToolResult(
 	theme: Theme,
 ): Text {
 	const details = result.details as MemoryToolDetails | undefined;
-	if (!details) {
+	const fallbackText = (): Text => {
 		const textItem = result.content[0];
 		return new Text(textItem?.type === "text" && textItem.text ? textItem.text : "", 0, 0);
-	}
-
-	if (details.error) {
+	};
+	if (details?.error) {
 		return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
+	}
+	if (!details?.action) {
+		return fallbackText();
 	}
 
 	switch (details.action) {
@@ -208,6 +210,8 @@ export function renderToolResult(
 			}
 			return new Text(out, 0, 0);
 		}
+		default:
+			return fallbackText();
 	}
 }
 

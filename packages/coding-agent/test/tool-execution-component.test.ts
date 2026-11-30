@@ -9,6 +9,10 @@ import { type BashOperations, createBashToolDefinition } from "../src/core/tools
 import { createReadTool, createReadToolDefinition } from "../src/core/tools/read.ts";
 import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
 import { createWriteToolDefinition } from "../src/core/tools/write.ts";
+import { renderBgToolResult } from "../src/extensions/bg-task/render.ts";
+import { renderGoalToolResult } from "../src/extensions/goal/render.ts";
+import { renderToolResult as renderMemoryToolResult } from "../src/extensions/memory/render.ts";
+import { renderBoardReadToolResult, renderSwarmToolResult } from "../src/extensions/swarm/render.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -1052,4 +1056,52 @@ describe("ToolExecutionComponent parity", () => {
 			expect(collapsed.indexOf(":120-329")).toBeLessThan(collapsed.indexOf("to expand"));
 		});
 	}
+
+	test("falls back when custom renderCall or renderResult returns undefined at runtime", () => {
+		const brokenTool: ToolDefinition = {
+			...createBaseToolDefinition("broken_renderer"),
+			renderCall: (() => undefined) as unknown as ToolDefinition["renderCall"],
+			renderResult: (() => undefined) as unknown as ToolDefinition["renderResult"],
+		};
+
+		const component = new ToolExecutionComponent(
+			"broken_renderer",
+			"tool-undefined-renderer",
+			{ foo: "bar" },
+			{},
+			brokenTool,
+			createFakeTui(),
+			process.cwd(),
+		);
+		component.updateResult(
+			{
+				content: [{ type: "text", text: "Invalid arguments for tool" }],
+				details: {},
+				isError: true,
+			},
+			false,
+		);
+
+		const rendered = stripAnsi(component.render(120).join("\n"));
+		expect(rendered).toContain("broken_renderer");
+		expect(rendered).toContain("Invalid arguments for tool");
+	});
+
+	test("built-in extension result renderers handle empty details objects without returning undefined", () => {
+		const errorResult = {
+			content: [{ type: "text", text: "Invalid arguments for tool: unexpected EOF" }],
+			details: {} as any,
+		};
+
+		for (const component of [
+			renderMemoryToolResult(errorResult, { expanded: false }, theme),
+			renderSwarmToolResult(errorResult, { expanded: false }, theme),
+			renderBoardReadToolResult(errorResult, { expanded: false }, theme),
+			renderBgToolResult(errorResult, { expanded: false }, theme),
+			renderGoalToolResult(errorResult, { expanded: false }, theme),
+		]) {
+			expect(component).toBeDefined();
+			expect(stripAnsi(component.render(120).join("\n"))).toContain("Invalid arguments for tool: unexpected EOF");
+		}
+	});
 });
