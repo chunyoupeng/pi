@@ -396,8 +396,13 @@ export class ToolExecutionComponent extends Container implements ToolCallHandle 
 			} else {
 				try {
 					const component = callRenderer(this.args, theme, this.getRenderContext(this.callRendererComponent));
-					this.callRendererComponent = component;
-					addCall(component);
+					if (component && typeof component.render === "function") {
+						this.callRendererComponent = component;
+						addCall(component);
+					} else {
+						this.callRendererComponent = undefined;
+						addCall(this.createCallFallback());
+					}
 					hasContent = true;
 				} catch {
 					this.callRendererComponent = undefined;
@@ -422,9 +427,18 @@ export class ToolExecutionComponent extends Container implements ToolCallHandle 
 							theme,
 							this.getRenderContext(this.resultRendererComponent),
 						);
-						this.resultRendererComponent = component;
-						addResult(component);
-						hasContent = true;
+						if (component && typeof component.render === "function") {
+							this.resultRendererComponent = component;
+							addResult(component);
+							hasContent = true;
+						} else {
+							this.resultRendererComponent = undefined;
+							const fallback = this.createResultFallback();
+							if (fallback) {
+								addResult(fallback);
+								hasContent = true;
+							}
+						}
 					} catch {
 						this.resultRendererComponent = undefined;
 						const component = this.createResultFallback();

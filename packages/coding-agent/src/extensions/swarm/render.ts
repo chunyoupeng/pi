@@ -184,12 +184,15 @@ export function renderSwarmToolResult(
 	theme: Theme,
 ): Text {
 	const details = result.details;
-	if (!details) {
+	const fallbackText = (): Text => {
 		const first = result.content[0];
 		return new Text(first?.type === "text" && first.text ? first.text : "", 0, 0);
-	}
-	if (details.error) {
+	};
+	if (details?.error) {
 		return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
+	}
+	if (!details?.action) {
+		return fallbackText();
 	}
 	switch (details.action) {
 		case "add": {
@@ -257,6 +260,8 @@ export function renderSwarmToolResult(
 			}
 			return new Text(theme.fg("dim", raw), 0, 0);
 		}
+		default:
+			return fallbackText();
 	}
 }
 
@@ -322,7 +327,7 @@ export function renderBoardReadToolResult(
 	if (details?.error) {
 		return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
 	}
-	if (!details) {
+	if (!details || !Array.isArray(details.posts)) {
 		const first = result.content[0];
 		return new Text(first?.type === "text" && first.text ? first.text : "", 0, 0);
 	}
