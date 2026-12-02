@@ -1149,3 +1149,12 @@ textarea:focus {
 	min-height: 24px;
 	padding: 4px 0;
 }
+
+/* Folded blocks brighten on hover, as interactive mode's collapsed tool blocks do. */
+.tool-block:hover .more-hint,
+.activity-group:hover .tool-title-line.dim {
+	color: var(--muted);
+}
+.tool-block:hover .tool-header .dim {
+	color: var(--muted);
+}

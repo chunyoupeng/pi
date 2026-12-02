@@ -202,8 +202,17 @@ function MemoryResult({
 					{entry ? <span className="dim"> {entry.title}</span> : null}
 				</div>
 			);
-		case "get":
+		case "get": {
 			if (!entry) return <div className="dim">Entry not found</div>;
+			// Folded like the memory extension's renderer: the body's first lines and the first links.
+			const links = [
+				...(details.links?.linked ?? []).map((linked) => ({ entry: linked, arrow: "→" })),
+				...(details.links?.linkedFrom ?? []).map((linker) => ({ entry: linker, arrow: "←" })),
+			];
+			const bodyLines = entry.body ? entry.body.replace(/\r\n?/gu, "\n").trimEnd().split("\n") : [];
+			const shownBody = expanded ? bodyLines : bodyLines.slice(0, MEMORY_BODY_PREVIEW_LINES);
+			const shownLinks = expanded ? links : links.slice(0, MEMORY_LINKS_PREVIEW_LINES);
+			const hiddenLinks = links.length - shownLinks.length;
 			return (
 				<>
 					<div>
@@ -215,15 +224,24 @@ function MemoryResult({
 						</span>{" "}
 						<b>{entry.title}</b>
 					</div>
-					{entry.body ? <pre className="tool-output">{entry.body}</pre> : null}
-					{(details.links?.linked ?? []).map((linked) => (
-						<MemoryEntryLine key={`to-${linked.id}`} entry={linked} prefix={<span className="dim">→ </span>} />
+					{shownBody.length > 0 ? <pre className="tool-output">{shownBody.join("\n")}</pre> : null}
+					<FoldHint
+						count={bodyLines.length - shownBody.length}
+						one="line"
+						many="lines"
+						expandHint={hiddenLinks === 0}
+					/>
+					{shownLinks.map((link) => (
+						<MemoryEntryLine
+							key={`${link.arrow}${link.entry.id}`}
+							entry={link.entry}
+							prefix={<span className="dim">{link.arrow} </span>}
+						/>
 					))}
-					{(details.links?.linkedFrom ?? []).map((linker) => (
-						<MemoryEntryLine key={`from-${linker.id}`} entry={linker} prefix={<span className="dim">← </span>} />
-					))}
+					<FoldHint count={hiddenLinks} one="link" many="links" expandHint />
 				</>
 			);
+		}
 		case "search":
 		case "list": {
 			const list = details.entries ?? [];
@@ -257,11 +275,36 @@ function MemoryResult({
 							}
 						/>
 					))}
-					{list.length > shown.length ? <div className="dim">… {list.length - shown.length} more</div> : null}
+					<FoldHint count={list.length - shown.length} one="more" many="more" expandHint />
 				</>
 			);
 		}
 	}
+}
+
+/** Body lines and links a folded `memory get` shows, as the memory extension's renderer does. */
+const MEMORY_BODY_PREVIEW_LINES = 5;
+const MEMORY_LINKS_PREVIEW_LINES = 3;
+
+/** `… +3 lines (⌘E to expand)` for what a folded result hides; nothing when nothing is hidden. */
+function FoldHint({
+	count,
+	one,
+	many,
+	expandHint,
+}: {
+	count: number;
+	one: string;
+	many: string;
+	expandHint: boolean;
+}): ReactNode {
+	if (count <= 0) return null;
+	return (
+		<div className="more-hint">
+			… +{count} {count === 1 ? one : many}
+			{expandHint ? " (⌘E to expand)" : ""}
+		</div>
+	);
 }
 
 const SUBAGENT_MARKERS: Record<SubagentSnapshot["status"], string> = {
