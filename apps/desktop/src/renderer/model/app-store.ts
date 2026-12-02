@@ -74,7 +74,7 @@ interface Prefs {
 	showThinking: boolean;
 	sidebarOpen: boolean;
 	collapseFinished: boolean;
-	sessionScope: "cwd" | "all";
+	sidebarGroupBy: "recent" | "project";
 }
 
 const DEFAULT_PREFS: Prefs = {
@@ -82,7 +82,7 @@ const DEFAULT_PREFS: Prefs = {
 	showThinking: false,
 	sidebarOpen: true,
 	collapseFinished: true,
-	sessionScope: "cwd",
+	sidebarGroupBy: "recent",
 };
 
 /** The state of one window. */
@@ -390,7 +390,6 @@ export class AppStore {
 		this.prefs = { ...this.prefs, [key]: value };
 		localStorage.setItem(PREFS_KEY, JSON.stringify(this.prefs));
 		if (key === "collapseFinished") this.transcript.collapseFinished = this.prefs.collapseFinished;
-		if (key === "sessionScope") void this.refreshSessions();
 		this.changed();
 	}
 
@@ -400,6 +399,12 @@ export class AppStore {
 		if (cwd) await this.api.restart({ cwd });
 	}
 
+	/** Starts a new session inside `cwd`, switching folders if needed. */
+	async newSessionInFolder(cwd: string): Promise<void> {
+		if (!cwd || cwd === this.state?.cwd) await this.newSession();
+		else await this.api.restart({ cwd });
+	}
+
 	/** Opens a stored session: in this window when it belongs to the current folder, else in its own folder. */
 	async openSession(session: RpcSessionSummary): Promise<void> {
 		if (!session.cwd || session.cwd === this.state?.cwd) await this.switchSession(session.path);
@@ -407,7 +412,7 @@ export class AppStore {
 	}
 
 	async refreshSessions(): Promise<void> {
-		const response = await this.api.send({ type: "list_sessions", scope: this.prefs.sessionScope });
+		const response = await this.api.send({ type: "list_sessions", scope: "all" });
 		if (response.success && response.command === "list_sessions") {
 			this.sessions = response.data.sessions;
 			this.changed();

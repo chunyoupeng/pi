@@ -25,7 +25,7 @@ import typescript from "highlight.js/lib/languages/typescript.js";
 import xml from "highlight.js/lib/languages/xml.js";
 import yaml from "highlight.js/lib/languages/yaml.js";
 import { Marked, type Tokens } from "marked";
-import { memo, type ReactNode, useMemo } from "react";
+import { type MouseEvent, memo, type ReactNode, useMemo } from "react";
 
 const LANGUAGES = {
 	bash,
@@ -115,7 +115,8 @@ const marked = new Marked({
 	renderer: {
 		code({ text, lang }: Tokens.Code): string {
 			const language = lang?.split(/\s/u)[0];
-			return `<pre class="code-block"><code class="hljs">${highlightHtml(text, language)}</code></pre>`;
+			const label = escapeHtml(language || "text");
+			return `<div class="code-block-wrap"><div class="code-block-header"><span class="code-lang">${label}</span><button type="button" class="code-copy-btn">Copy</button></div><pre class="code-block"><code class="hljs">${highlightHtml(text, language)}</code></pre></div>`;
 		},
 		// Model output is never trusted markup.
 		html({ text }: Tokens.HTML | Tokens.Tag): string {
@@ -135,11 +136,32 @@ const marked = new Marked({
 	},
 });
 
+function handleMarkdownClick(event: MouseEvent<HTMLDivElement>): void {
+	const target = event.target;
+	if (!(target instanceof HTMLElement)) return;
+	const button = target.closest<HTMLButtonElement>(".code-copy-btn");
+	if (!button) return;
+	const wrap = button.closest(".code-block-wrap");
+	const code = wrap?.querySelector("code")?.textContent ?? "";
+	void navigator.clipboard.writeText(code).then(() => {
+		button.textContent = "Copied";
+		button.classList.add("copied");
+		setTimeout(() => {
+			button.textContent = "Copy";
+			button.classList.remove("copied");
+		}, 1600);
+	});
+}
+
 /** Rendered markdown; memoized by its text, so finished blocks of a streaming message are not parsed again. */
 export const Markdown = memo(function Markdown({ text }: { text: string }): ReactNode {
 	const html = useMemo(() => marked.parse(text, { async: false }), [text]);
-	// biome-ignore lint/security/noDangerouslySetInnerHtml: marked output with raw HTML escaped and links filtered.
-	return <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />;
+	return (
+		// biome-ignore lint/a11y/useKeyWithClickEvents: delegated click handler for inner copy buttons.
+		// biome-ignore lint/a11y/noStaticElementInteractions: delegated click handler for inner copy buttons.
+		// biome-ignore lint/security/noDangerouslySetInnerHtml: marked output with raw HTML escaped and links filtered.
+		<div className="markdown" onClick={handleMarkdownClick} dangerouslySetInnerHTML={{ __html: html }} />
+	);
 });
 
 /** Highlighted code lines with line numbers starting at `firstLine`. */

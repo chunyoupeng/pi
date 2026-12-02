@@ -1,7 +1,7 @@
-// The frame every tool row shares: a status bullet, a clickable header, and a body under a `⎿` gutter.
+// The card frame every tool row shares: a refined status dot, clickable header, and subtle body container.
 import type { ReactNode } from "react";
 import type { ToolOutput, ToolRun } from "../model/transcript.ts";
-import { blinkOn, useNow } from "./hooks.ts";
+import { ChevronDownIcon, ChevronRightIcon } from "./icons.tsx";
 
 export type ToolStatus = "running" | "done" | "error";
 
@@ -11,7 +11,7 @@ export interface PathContext {
 	home: string | undefined;
 }
 
-/** A tool row; clicking the header toggles its expanded state. */
+/** A tool row card; clicking the header toggles its expanded state. */
 export function ToolBlock({
 	status,
 	header,
@@ -23,24 +23,32 @@ export function ToolBlock({
 	children?: ReactNode;
 	onToggle?: () => void;
 }): ReactNode {
+	const hasBody = Boolean(children);
 	return (
-		<div className="tool-block">
+		<div className={hasBody ? "tool-block has-body" : "tool-block"}>
 			<button type="button" className="tool-header" onClick={onToggle}>
 				<StatusBullet status={status} />
 				<span className="tool-title-line">{header}</span>
+				{onToggle ? (
+					<span className="tool-chevron">
+						{hasBody ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
+					</span>
+				) : null}
 			</button>
-			{children ? <div className="tool-body">{children}</div> : null}
+			{hasBody ? <div className="tool-body">{children}</div> : null}
 		</div>
 	);
 }
 
-/** `⏺` in the bullet column: blinking while running, green when done, red on error. */
+/** Clean CSS status dot: pulsing warm accent while running, subtle green when done, red on error. */
 export function StatusBullet({ status, blank = false }: { status: ToolStatus | "blink"; blank?: boolean }): ReactNode {
-	const blinking = status === "running" || status === "blink";
-	const now = useNow(blinking, 500);
-	if (blank) return <span className="bullet" />;
-	if (blinking) return <span className="bullet dim">{blinkOn(now) ? "⏺" : ""}</span>;
-	return <span className={`bullet ${status === "error" ? "error" : "success"}`}>⏺</span>;
+	if (blank) return <span className="status-slot" />;
+	const kind = status === "running" || status === "blink" ? "running" : status === "error" ? "error" : "done";
+	return (
+		<span className="status-slot">
+			<span className={`status-dot ${kind}`} />
+		</span>
+	);
 }
 
 /** Status of a pi tool run from its result. */

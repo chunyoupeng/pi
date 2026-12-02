@@ -1,7 +1,8 @@
-// The prompt editor: Enter sends (a steer while pi runs), Option+Enter queues a follow-up, `/` completes commands,
-// `!` runs a shell command, pasted or dropped images attach to the prompt, Esc stops the run.
+// Claude-style prompt composer: elevated rounded card with bottom toolbar (image attach, thinking level popover,
+// model selector, stop/send), `/` command completion, `!` shell badge, and pasted/dropped/picked images.
 import type { ImageContent } from "@earendil-works/pi-ai";
 import {
+	type ChangeEvent,
 	type ClipboardEvent,
 	type DragEvent,
 	type KeyboardEvent,
@@ -13,6 +14,16 @@ import {
 import { allCommands, type SlashCommand } from "../model/commands.ts";
 import { Ansi } from "./ansi.tsx";
 import { useStore } from "./hooks.ts";
+import {
+	ArrowUpIcon,
+	BrainIcon,
+	CheckIcon,
+	ChevronDownIcon,
+	CloseIcon,
+	PaperclipIcon,
+	StopIcon,
+	TerminalIcon,
+} from "./icons.tsx";
 import { EditorSurface, SurfaceSlot } from "./surfaces.tsx";
 
 const MAX_COMPLETIONS = 12;
@@ -22,8 +33,12 @@ export function Composer(): ReactNode {
 	const [text, setText] = useState("");
 	const [images, setImages] = useState<ImageContent[]>([]);
 	const [selected, setSelected] = useState(0);
+	const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
 	const input = useRef<HTMLTextAreaElement>(null);
+	const fileInput = useRef<HTMLInputElement>(null);
+	const thinkingMenuRef = useRef<HTMLDivElement>(null);
 	const streaming = store.isStreaming;
+	const state = store.state;
 
 	// An extension asked to put text in the editor.
 	const editorText = store.editorText;
@@ -37,13 +52,30 @@ export function Composer(): ReactNode {
 		const element = input.current;
 		if (!element) return;
 		element.style.height = "auto";
-		element.style.height = `${Math.min(element.scrollHeight, 320)}px`;
+		element.style.height = `${Math.min(element.scrollHeight, 280)}px`;
 	});
+
+	useEffect(() => {
+		if (!thinkingMenuOpen) return;
+		const onMouseDown = (event: MouseEvent) => {
+			if (!thinkingMenuRef.current?.contains(event.target as Node)) setThinkingMenuOpen(false);
+		};
+		const onKeyDown = (event: globalThis.KeyboardEvent) => {
+			if (event.key === "Escape") setThinkingMenuOpen(false);
+		};
+		window.addEventListener("mousedown", onMouseDown);
+		window.addEventListener("keydown", onKeyDown);
+		return () => {
+			window.removeEventListener("mousedown", onMouseDown);
+			window.removeEventListener("keydown", onKeyDown);
+		};
+	}, [thinkingMenuOpen]);
 
 	// An extension's custom editor replaces the text field; pi runs it and submits through `editorSubmit`.
 	const editorSurface = [...store.surfaces.values()].find((surface) => surface.kind === "editor");
 	const completions = editorSurface ? [] : completionsFor(text, allCommands(store));
 	const completing = completions.length > 0;
+	const isBash = text.startsWith("!");
 
 	const submit = async (mode: "steer" | "followUp") => {
 		const value = text;
@@ -89,18 +121,29 @@ export function Composer(): ReactNode {
 		}
 	};
 
+	const attachFiles = (fileList: Iterable<File>) => {
+		const files = [...fileList].filter((file) => file.type.startsWith("image/"));
+		if (files.length === 0) return;
+		void readImages(files).then((read) => setImages((current) => [...current, ...read]));
+	};
+
 	const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
 		const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
 		if (files.length === 0) return;
 		event.preventDefault();
-		void readImages(files).then((read) => setImages((current) => [...current, ...read]));
+		attachFiles(files);
 	};
 
-	const onDrop = (event: DragEvent<HTMLTextAreaElement>) => {
+	const onDrop = (event: DragEvent<HTMLDivElement>) => {
 		const files = [...event.dataTransfer.files].filter((file) => file.type.startsWith("image/"));
 		if (files.length === 0) return;
 		event.preventDefault();
-		void readImages(files).then((read) => setImages((current) => [...current, ...read]));
+		attachFiles(files);
+	};
+
+	const onFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+		if (event.target.files) attachFiles(event.target.files);
+		event.target.value = "";
 	};
 
 	const restoreQueue = async () => {
@@ -110,6 +153,10 @@ export function Composer(): ReactNode {
 
 	const above = [...store.widgets].filter(([, widget]) => widget.placement === "aboveEditor");
 	const below = [...store.widgets].filter(([, widget]) => widget.placement === "belowEditor");
+	const modelLabel = state?.model ? state.model.name || state.model.id : "Select model";
+	const modelTooltip = state?.model ? `${state.model.provider}/${state.model.id}` : "Choose model";
+	const canSend = Boolean(text.trim() || images.length > 0);
+
 	return (
 		<div className="composer-area">
 			{above.map(([key, widget]) => (
@@ -121,13 +168,15 @@ export function Composer(): ReactNode {
 					{store.queue.steering.map((message, index) => (
 						// biome-ignore lint/suspicious/noArrayIndexKey: queue entries are positional.
 						<div key={`s${index}`} className="queued">
-							<span className="dim">steer</span> {message}
+							<span className="queue-badge">steer</span>
+							<span>{message}</span>
 						</div>
 					))}
 					{store.queue.followUp.map((message, index) => (
 						// biome-ignore lint/suspicious/noArrayIndexKey: queue entries are positional.
 						<div key={`f${index}`} className="queued">
-							<span className="dim">follow-up</span> {message}
+							<span className="queue-badge">follow-up</span>
+							<span>{message}</span>
 						</div>
 					))}
 					<button type="button" className="link-button" onClick={() => void restoreQueue()}>
@@ -154,29 +203,48 @@ export function Composer(): ReactNode {
 					))}
 				</div>
 			) : null}
-			<div className={text.startsWith("!") ? "composer bash-mode" : "composer"}>
+
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: drop target for image attachments. */}
+			<div
+				className={isBash ? "composer bash-mode" : "composer"}
+				onDragOver={(event) => event.preventDefault()}
+				onDrop={onDrop}
+			>
 				{images.length > 0 ? (
 					<div className="attachments">
 						{images.map((image, index) => (
-							<button
-								type="button"
+							<div
 								// biome-ignore lint/suspicious/noArrayIndexKey: attachments are positional.
 								key={index}
 								className="attachment"
-								title="Remove"
-								onClick={() => setImages(images.filter((_, other) => other !== index))}
 							>
 								<img src={`data:${image.mimeType};base64,${image.data}`} alt="" />
-							</button>
+								<button
+									type="button"
+									className="attachment-remove"
+									title="Remove image"
+									onClick={() => setImages(images.filter((_, other) => other !== index))}
+								>
+									<CloseIcon size={11} />
+								</button>
+							</div>
 						))}
 					</div>
 				) : null}
+
+				{isBash ? (
+					<div className="bash-mode-chip">
+						<TerminalIcon size={12} />
+						<span>{text.startsWith("!!") ? "Shell · excluded from context" : "Shell command"}</span>
+					</div>
+				) : null}
+
 				{editorSurface ? <EditorSurface surface={editorSurface} /> : null}
 				<textarea
 					ref={input}
 					value={text}
 					rows={1}
-					placeholder={streaming ? "Steer the agent (⌥↵ queues a follow-up)…" : "Message pi…"}
+					placeholder={streaming ? "Steer the agent (⌥↵ queues a follow-up)…" : "Reply to pi…"}
 					onChange={(event) => {
 						setText(event.target.value);
 						setSelected(0);
@@ -184,26 +252,92 @@ export function Composer(): ReactNode {
 					hidden={editorSurface !== undefined}
 					onKeyDown={onKeyDown}
 					onPaste={onPaste}
-					onDragOver={(event) => event.preventDefault()}
-					onDrop={onDrop}
 					// biome-ignore lint/a11y/noAutofocus: the composer is the window's main input.
 					autoFocus
 				/>
-				<div className="composer-actions">
-					{streaming ? (
-						<button type="button" className="stop-button" onClick={() => void store.abort()} title="Stop (Esc)">
-							■
+
+				<div className="composer-toolbar">
+					<div className="composer-toolbar-left">
+						<input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={onFileChange} />
+						<button
+							type="button"
+							className="composer-tool-btn"
+							title="Attach image"
+							onClick={() => fileInput.current?.click()}
+						>
+							<PaperclipIcon size={15} />
 						</button>
-					) : null}
-					<button
-						type="button"
-						className="send-button"
-						disabled={!text.trim() && images.length === 0}
-						onClick={() => void submit("steer")}
-						title="Send (↵)"
-					>
-						↑
-					</button>
+
+						{state && store.thinkingLevels.length > 1 ? (
+							<div className="popover-anchor" ref={thinkingMenuRef}>
+								<button
+									type="button"
+									className={state.thinkingLevel !== "off" ? "composer-pill active" : "composer-pill"}
+									title="Thinking effort"
+									onClick={() => setThinkingMenuOpen((open) => !open)}
+								>
+									<BrainIcon size={13} />
+									<span>
+										{state.thinkingLevel === "off" ? "Thinking off" : `Thinking: ${state.thinkingLevel}`}
+									</span>
+									<ChevronDownIcon size={12} />
+								</button>
+								{thinkingMenuOpen ? (
+									<div className="popover-menu upward left">
+										<div className="popover-section-label">Thinking effort</div>
+										{store.thinkingLevels.map((level) => (
+											<button
+												type="button"
+												key={level}
+												className={level === state.thinkingLevel ? "popover-item selected" : "popover-item"}
+												onClick={() => {
+													setThinkingMenuOpen(false);
+													void store.setThinkingLevel(level);
+												}}
+											>
+												<span className="popover-check">
+													{level === state.thinkingLevel ? <CheckIcon size={13} /> : null}
+												</span>
+												<span>{level}</span>
+											</button>
+										))}
+									</div>
+								) : null}
+							</div>
+						) : null}
+					</div>
+
+					<div className="composer-toolbar-right">
+						<button
+							type="button"
+							className="composer-model-btn"
+							onClick={() => void store.openModels()}
+							title={modelTooltip}
+						>
+							<span className="composer-model-name">{modelLabel}</span>
+							<ChevronDownIcon size={12} />
+						</button>
+
+						{streaming ? (
+							<button
+								type="button"
+								className="stop-button"
+								onClick={() => void store.abort()}
+								title="Stop (Esc)"
+							>
+								<StopIcon size={13} />
+							</button>
+						) : null}
+						<button
+							type="button"
+							className="send-button"
+							disabled={!canSend}
+							onClick={() => void submit("steer")}
+							title={streaming ? "Steer (↵)" : "Send (↵)"}
+						>
+							<ArrowUpIcon size={16} />
+						</button>
+					</div>
 				</div>
 			</div>
 			{below.map(([key, widget]) => (

@@ -4,6 +4,7 @@ import type { CodemodeToolDetails } from "@earendil-works/pi-coding-agent";
 import type { ReactNode } from "react";
 import { formatDuration } from "../model/text.ts";
 import type { CodemodeItem, ToolRun } from "../model/transcript.ts";
+import { ChevronRightIcon } from "./icons.tsx";
 import { CodeLines } from "./markdown.tsx";
 import { OutputImages, OutputText, outputText, runStatus, StatusBullet, ToolBlock } from "./tool-block.tsx";
 
@@ -23,17 +24,22 @@ export function CodemodeGroupView({
 	if (item.previewCollapsed && !expanded && !running) {
 		const failed = item.runs.some((run) => run.result?.isError);
 		return (
-			<div className="tool-block">
+			<div className="tool-block has-body">
 				<button type="button" className="tool-header" onClick={onToggle}>
 					<StatusBullet status={failed ? "error" : "done"} />
 					<span className="tool-title-line">
 						<span className="tool-title">Codemode</span>
 						{item.runs.length > 1 ? <span className="muted"> · {item.runs.length} runs</span> : null}
 					</span>
+					<span className="tool-chevron">
+						<ChevronRightIcon size={13} />
+					</span>
 				</button>
-				<div className="activity-line">
-					<span className="branch dim">└─</span>
-					<span className="muted">{summary(item.runs)}</span>
+				<div className="activity-rows">
+					<div className="activity-line">
+						<span className="branch dim">└─</span>
+						<span className="muted">{summary(item.runs)}</span>
+					</div>
 				</div>
 			</div>
 		);

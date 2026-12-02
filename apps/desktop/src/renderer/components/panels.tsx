@@ -8,6 +8,7 @@ import { allCommands, appCommandFor } from "../model/commands.ts";
 import { formatTokens } from "../model/text.ts";
 import { Ansi } from "./ansi.tsx";
 import { useStore } from "./hooks.ts";
+import { CheckIcon, CloseIcon, SearchIcon } from "./icons.tsx";
 
 export function PanelHost(): ReactNode {
 	const store = useStore();
@@ -66,7 +67,7 @@ export function PanelHost(): ReactNode {
 				<div className="panel-header">
 					<span>{title}</span>
 					<button type="button" className="icon-button" onClick={close} title="Close (Esc)">
-						×
+						<CloseIcon size={15} />
 					</button>
 				</div>
 				<div className="panel-body">{body}</div>
@@ -110,31 +111,42 @@ function FilterList<T>({
 	};
 	return (
 		<>
-			<input
-				ref={input}
-				className="panel-filter"
-				placeholder={placeholder}
-				value={query}
-				onChange={(event) => {
-					setQuery(event.target.value);
-					setSelected(0);
-				}}
-				onKeyDown={onKeyDown}
-			/>
+			<div className="panel-search-wrap">
+				<SearchIcon size={14} className="panel-search-icon" />
+				<input
+					ref={input}
+					className="panel-filter"
+					placeholder={placeholder}
+					value={query}
+					onChange={(event) => {
+						setQuery(event.target.value);
+						setSelected(0);
+					}}
+					onKeyDown={onKeyDown}
+				/>
+			</div>
 			<div className="filter-list">
-				{shown.map((item, index) => (
-					<button
-						type="button"
-						// biome-ignore lint/suspicious/noArrayIndexKey: rows follow the filtered order.
-						key={index}
-						className={`filter-row${index === selected ? " selected" : ""}${current?.(item) ? " current" : ""}`}
-						onMouseEnter={() => setSelected(index)}
-						onClick={() => onPick(item)}
-					>
-						<span className="filter-label">{label(item)}</span>
-						{detail ? <span className="filter-detail">{detail(item)}</span> : null}
-					</button>
-				))}
+				{shown.map((item, index) => {
+					const isCurrent = current?.(item) ?? false;
+					return (
+						<button
+							type="button"
+							// biome-ignore lint/suspicious/noArrayIndexKey: rows follow the filtered order.
+							key={index}
+							className={`filter-row${index === selected ? " selected" : ""}${isCurrent ? " current" : ""}`}
+							onMouseEnter={() => setSelected(index)}
+							onClick={() => onPick(item)}
+						>
+							<span className="filter-label">{label(item)}</span>
+							{detail ? <span className="filter-detail">{detail(item)}</span> : null}
+							{isCurrent ? (
+								<span className="filter-check">
+									<CheckIcon size={14} />
+								</span>
+							) : null}
+						</button>
+					);
+				})}
 			</div>
 		</>
 	);

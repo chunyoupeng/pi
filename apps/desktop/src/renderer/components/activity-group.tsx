@@ -14,8 +14,9 @@ import {
 import { displayPath, formatDuration } from "../model/text.ts";
 import type { ActivityGroup, ActivityKind, ActivityRow } from "../model/transcript.ts";
 import { FileDiff } from "./diff.tsx";
-import { blinkOn, useNow } from "./hooks.ts";
-import { OutputText, outputText, type PathContext } from "./tool-block.tsx";
+import { useNow } from "./hooks.ts";
+import { ChevronDownIcon, ChevronRightIcon } from "./icons.tsx";
+import { OutputText, outputText, type PathContext, StatusBullet } from "./tool-block.tsx";
 
 /** Minimum time each call stays in a collapsed group's rolling slot before the next call replaces it. */
 const ROLLING_DWELL_MS = 500;
@@ -69,27 +70,33 @@ export function ActivityGroupView({
 	const visible = views
 		.map((view, index) => ({ view, index }))
 		.filter(({ view, index }) => expanded || index === current || view.failed || view.fileChanges.length > 0);
+	const anyFailed = views.some((view) => view.failed);
 	return (
-		<div className="tool-block activity-group">
+		<div className={visible.length > 0 ? "tool-block activity-group has-body" : "tool-block activity-group"}>
 			<button type="button" className="tool-header" onClick={onToggle}>
-				<span className="bullet dim">{active && blinkOn(now) ? "⏺" : ""}</span>
-				<span className="tool-title-line dim">
+				<StatusBullet status={active ? "running" : anyFailed ? "error" : "done"} />
+				<span className="tool-title-line muted">
 					{header(views)}
-					{!expanded && views.some((view) => view.finished) ? " (⌘E to expand)" : ""}
+					{!expanded && views.some((view) => view.finished) ? <span className="more-hint"> · ⌘E</span> : null}
+				</span>
+				<span className="tool-chevron">
+					{expanded ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
 				</span>
 			</button>
-			<div className="activity-rows">
-				{visible.map(({ view, index }, position) => (
-					<ActivityRowView
-						key={index}
-						view={view}
-						last={position === visible.length - 1}
-						expanded={expanded}
-						current={index === current}
-						now={now}
-					/>
-				))}
-			</div>
+			{visible.length > 0 ? (
+				<div className="activity-rows">
+					{visible.map(({ view, index }, position) => (
+						<ActivityRowView
+							key={index}
+							view={view}
+							last={position === visible.length - 1}
+							expanded={expanded}
+							current={index === current}
+							now={now}
+						/>
+					))}
+				</div>
+			) : null}
 		</div>
 	);
 }

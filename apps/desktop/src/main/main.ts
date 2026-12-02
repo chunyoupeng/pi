@@ -13,6 +13,7 @@ import {
 	ipcMain,
 	Menu,
 	type MenuItemConstructorOptions,
+	nativeTheme,
 	shell,
 } from "electron";
 import { IPC, type MenuCommand, type PiCommand, type PiLaunch, type PiUiInput } from "../shared/ipc.ts";
@@ -57,11 +58,12 @@ function openWindow(launch: PiLaunch): void {
 	const window = new BrowserWindow({
 		width: 1280,
 		height: 860,
-		minWidth: 720,
-		minHeight: 480,
+		minWidth: 760,
+		minHeight: 520,
 		title: "pi",
-		backgroundColor: "#1b1b1f",
+		backgroundColor: nativeTheme.shouldUseDarkColors ? "#21201d" : "#faf9f5",
 		titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+		...(process.platform === "darwin" ? { trafficLightPosition: { x: 16, y: 17 } } : {}),
 		webPreferences: {
 			preload: join(distDir, "preload.cjs"),
 			contextIsolation: true,
