@@ -10,6 +10,7 @@
 - RPC mode forwards `setWorkingMessage()`, `setWorkingVisible()`, `setWorkingIndicator()`, `setHiddenThinkingLabel()` and `setToolsExpanded()` to the client, supports `ctx.ui.setTheme()`, `getTheme()` and `getAllThemes()`, and adds `get_themes`, `get_theme` (a theme's colors as CSS values) and `set_theme`
 - RPC mode adds `list_sessions` (stored sessions of the working directory or of every directory, as `/resume` lists them), `navigate_tree` and `abort_branch_summary` (move within the session tree with an optional branch summary, as `/tree` does), and reports the session's working directory as `cwd` in `get_state`
 - A `cd` in a `bash` command now carries over to the session's working directory, the way an interactive shell keeps its directory, when `workspaceSwitchPolicy` allows the switch without confirmation; otherwise the result says the shell cwd was reset
+- Added MCP `2026-07-28`, the stateless revision. Pi still starts every connection with `initialize`, so existing servers work as before. Servers that reject `initialize` are spoken to with `2026-07-28`, and their tool list changes are followed with `subscriptions/listen`; a stdio server that exits or refuses `server/discover` after rejecting `initialize` is started once more. `"protocol": "2026-07-28"` in `mcp.json` uses it with servers that speak both revisions. See [Protocol versions](docs/mcp.md#protocol-versions). Based on [#12479](https://github.com/earendil-works/pi/pull/12479) by [@dmmulroy](https://github.com/dmmulroy) ([#10416](https://github.com/earendil-works/pi/issues/10416))
 
 ### Changed
 
@@ -25,6 +26,7 @@
 - Fixed activity groups replayed from a session with `collapseToolOutput` off showing their first call and its output, with a blinking bullet, instead of their newest call
 - Fixed WSL detection in terminals that start the shell without the WSL environment variables (for example from a systemd user service): the Windows keybinding defaults (`alt+v` image paste, `ctrl+q` follow-up) and the footer's branch polling for repos under `/mnt/<drive>` now apply there too, because all WSL checks share one detection that falls back to `/proc/version`.
 - Fixed HTML export dropping the `$` from the session cost and altering the embedded highlight.js, because `$$` and `$&` in inserted files were expanded as replacement patterns ([#12608](https://github.com/earendil-works/pi/issues/12608), [#12609](https://github.com/earendil-works/pi/pull/12609) by [@acmerfight](https://github.com/acmerfight))
+- Fixed codemode `models.classify()` and `models.generateImages()` not passing the current session ID
 
 ## [1.7.0] - 2026-11-27
 
