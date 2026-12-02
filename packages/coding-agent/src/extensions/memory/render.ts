@@ -1,8 +1,11 @@
 import type { TextContent } from "@earendil-works/pi-ai";
 import { Box, type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
-import type { MessageRenderOptions } from "../../core/extensions/types.ts";
+import type { MessageRenderOptions, ToolRenderContext } from "../../core/extensions/types.ts";
 import type { KeybindingsManager } from "../../core/keybindings.ts";
 import type { CustomMessage } from "../../core/messages.ts";
+import { DynamicText } from "../../modes/interactive/components/dynamic-text.ts";
+import { keyText } from "../../modes/interactive/components/keybinding-hints.ts";
+import { truncateToVisualLines } from "../../modes/interactive/components/visual-truncate.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { MemoryDreamMessageDetails } from "./dream.ts";
 import { GLOBAL_CHAR_BUDGET, type MemoryEntry, type MemoryToolDetails, PROJECT_CHAR_BUDGET } from "./types.ts";
@@ -90,12 +93,34 @@ export function renderToolCall(args: Record<string, unknown>, theme: Theme): Tex
 	return new Text(text, 0, 0);
 }
 
+const MEMORY_BODY_PREVIEW_LINES = 5;
+const MEMORY_LINKS_PREVIEW_LINES = 3;
+
+function formatMemoryFoldHint(
+	count: number,
+	singular: string,
+	plural: string,
+	theme: Theme,
+	includeExpandHint: boolean,
+	hovered: boolean,
+	resolveKeyText: (action: "app.tools.expand") => string = keyText,
+): string {
+	const noun = count === 1 ? singular : plural;
+	const label = theme.fg(hovered ? "text" : "muted", `… +${count} ${noun}`);
+	if (!includeExpandHint) return label;
+	const key = resolveKeyText("app.tools.expand");
+	return key ? `${label} ${theme.fg(hovered ? "muted" : "dim", `(${key} to expand)`)}` : label;
+}
+
 export function renderToolResult(
 	result: { content: Array<{ type: string; text?: string }>; details?: unknown },
 	options: { expanded: boolean },
 	theme: Theme,
-): Text {
+	context?: Pick<ToolRenderContext, "hovered" | "keyText">,
+): Component {
 	const details = result.details as MemoryToolDetails | undefined;
+	const hovered = Boolean(context?.hovered && !options.expanded);
+	const resolveKeyText = context?.keyText ?? keyText;
 	const fallbackText = (): Text => {
 		const textItem = result.content[0];
 		return new Text(textItem?.type === "text" && textItem.text ? textItem.text : "", 0, 0);
@@ -159,23 +184,58 @@ export function renderToolResult(
 		case "get": {
 			const entry = details.entry;
 			if (!entry) return new Text(theme.fg("dim", "Entry not found"), 0, 0);
-			let output =
+			const header =
 				formatEntryBadges(entry, theme) +
 				theme.fg("accent", `[${entry.id}]`) +
 				" " +
 				theme.fg("dim", `(${entry.category}${entry.pinned ? ", pinned" : ""})`) +
 				" " +
 				theme.bold(entry.title);
-			if (entry.body) {
-				output += `\n${theme.fg("text", entry.body)}`;
+			const rawLinks: string[] = [
+				...(details.links?.linked ?? []).map(
+					(linked) =>
+						`${theme.fg("dim", "-> ")}${formatEntryBadges(linked, theme)}${theme.fg("accent", `[${linked.id}]`)} ${theme.fg("dim", linked.title)}`,
+				),
+				...(details.links?.linkedFrom ?? []).map(
+					(linker) =>
+						`${theme.fg("dim", "<- ")}${formatEntryBadges(linker, theme)}${theme.fg("accent", `[${linker.id}]`)} ${theme.fg("dim", linker.title)}`,
+				),
+			];
+			if (options.expanded) {
+				const parts = [header];
+				if (entry.body) {
+					parts.push(theme.fg("text", entry.body));
+				}
+				parts.push(...rawLinks);
+				return new Text(parts.join("\n"), 0, 0);
 			}
-			for (const linked of details.links?.linked ?? []) {
-				output += `\n${theme.fg("dim", "-> ")}${formatEntryBadges(linked, theme)}${theme.fg("accent", `[${linked.id}]`)} ${theme.fg("dim", linked.title)}`;
-			}
-			for (const linker of details.links?.linkedFrom ?? []) {
-				output += `\n${theme.fg("dim", "<- ")}${formatEntryBadges(linker, theme)}${theme.fg("accent", `[${linker.id}]`)} ${theme.fg("dim", linker.title)}`;
-			}
-			return new Text(output, 0, 0);
+
+			const normalizedBody = entry.body ? entry.body.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trimEnd() : "";
+			const styledBody = normalizedBody ? theme.fg("text", normalizedBody) : "";
+			const shownRawLinks = rawLinks.slice(0, MEMORY_LINKS_PREVIEW_LINES);
+			const hiddenLinks = rawLinks.length - shownRawLinks.length;
+
+			return new DynamicText((width) => {
+				const parts = [header];
+				let bodySkipped = 0;
+				if (styledBody) {
+					const preview = truncateToVisualLines(styledBody, MEMORY_BODY_PREVIEW_LINES, width, 0, "start");
+					parts.push(...preview.visualLines.map((line) => line.trimEnd()));
+					bodySkipped = preview.skippedCount;
+				}
+				if (bodySkipped > 0) {
+					parts.push(
+						formatMemoryFoldHint(bodySkipped, "line", "lines", theme, hiddenLinks === 0, hovered, resolveKeyText),
+					);
+				}
+				for (const linkLine of shownRawLinks) {
+					parts.push(truncateToWidth(linkLine, width, "…"));
+				}
+				if (hiddenLinks > 0) {
+					parts.push(formatMemoryFoldHint(hiddenLinks, "link", "links", theme, true, hovered, resolveKeyText));
+				}
+				return parts.join("\n");
+			});
 		}
 		case "search": {
 			const list = details.entries ?? [];
@@ -188,7 +248,7 @@ export function renderToolResult(
 				out += `\n${formatEntryBadges(item, theme)}${theme.fg("accent", `[${item.id}]`)} ${theme.fg("dim", `(${item.category})`)} ${item.title}`;
 			}
 			if (!options.expanded && list.length > 5) {
-				out += `\n${theme.fg("dim", `... ${list.length - 5} more`)}`;
+				out += `\n${formatMemoryFoldHint(list.length - 5, "more", "more", theme, true, hovered, resolveKeyText)}`;
 			}
 			return new Text(out, 0, 0);
 		}
@@ -206,7 +266,7 @@ export function renderToolResult(
 				out += `\n${pin}${formatEntryBadges(item, theme)}${theme.fg("accent", `[${item.id}]`)} ${theme.fg("dim", `(${item.category})`)} ${item.title}`;
 			}
 			if (!options.expanded && list.length > 10) {
-				out += `\n${theme.fg("dim", `... ${list.length - 10} more`)}`;
+				out += `\n${formatMemoryFoldHint(list.length - 10, "more", "more", theme, true, hovered, resolveKeyText)}`;
 			}
 			return new Text(out, 0, 0);
 		}

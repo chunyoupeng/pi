@@ -189,8 +189,10 @@ export function createMcpToolRenderers(label: string): ToolRenderers {
 						text: styled,
 						maxVisualLines: OUTPUT_PREVIEW_LINES,
 						keep: "start",
-						formatHint: (hidden) =>
-							`${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+						formatHint: (hidden) => {
+							const color = context.hovered ? "text" : "muted";
+							return `${theme.fg(color, `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand", context.hovered)}${theme.fg(color, ")")}`;
+						},
 					}),
 				);
 				const fullOutputPath = (result.details as McpToolDetails | undefined)?.fullOutputPath;

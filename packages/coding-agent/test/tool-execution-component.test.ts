@@ -1,10 +1,19 @@
 import { join, resolve } from "node:path";
-import { resetCapabilitiesCache, setCapabilities, Text, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import {
+	getKeybindings,
+	resetCapabilitiesCache,
+	setCapabilities,
+	setKeybindings,
+	Text,
+	type TUI,
+	type TuiMouseEvent,
+} from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 
 import { getReadmePath } from "../src/config.ts";
 import type { ToolDefinition } from "../src/core/extensions/types.ts";
+import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { type BashOperations, createBashToolDefinition } from "../src/core/tools/bash.ts";
 import { createReadTool, createReadToolDefinition } from "../src/core/tools/read.ts";
 import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
@@ -1102,6 +1111,109 @@ describe("ToolExecutionComponent parity", () => {
 		]) {
 			expect(component).toBeDefined();
 			expect(stripAnsi(component.render(120).join("\n"))).toContain("Invalid arguments for tool: unexpected EOF");
+		}
+	});
+
+	test("brightens collapsed tool branch and fold hints on mouse hover and restores on leave", () => {
+		const previousKeybindings = getKeybindings();
+		setKeybindings(new KeybindingsManager());
+		try {
+			const memoryDefinition: ToolDefinition = {
+				...createBaseToolDefinition("memory"),
+				renderCall: () => new Text("memory get sample", 0, 0),
+				renderResult: (result, options, th, context) => renderMemoryToolResult(result, options, th, context),
+			};
+			const component = new ToolExecutionComponent(
+				"memory",
+				"tool-memory-hover",
+				{ action: "get", id: "sample" },
+				{},
+				memoryDefinition,
+				createFakeTui(),
+				process.cwd(),
+			);
+			component.updateResult(
+				{
+					content: [],
+					details: {
+						action: "get",
+						scope: "project",
+						entry: {
+							id: "sample",
+							title: "Sample note",
+							category: "decision",
+							body: "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7",
+							created: "2026-12-01",
+							updated: "2026-12-01",
+						},
+						links: { linked: [], linkedFrom: [], missing: [] },
+					},
+					isError: false,
+				},
+				false,
+			);
+
+			const idleLines = component.render(100);
+			const idleJoined = idleLines.join("\n");
+			expect(idleJoined).toContain(theme.fg("dim", "└─"));
+			expect(idleJoined).toContain(theme.fg("muted", "… +2 lines"));
+			expect(idleJoined).toContain(theme.fg("dim", "(ctrl+o to expand)"));
+
+			const moveEvent: TuiMouseEvent = {
+				type: "move",
+				button: "none",
+				x: 6,
+				y: 2,
+				screenX: 6,
+				screenY: 2,
+				width: 100,
+				height: idleLines.length,
+				shift: false,
+				alt: false,
+				ctrl: false,
+			};
+			const enterResult = component.handleMouse(moveEvent);
+			expect(enterResult?.handled).toBe(true);
+			expect(enterResult?.render).toBe(true);
+
+			const hoveredJoined = component.render(100).join("\n");
+			expect(hoveredJoined).toContain(theme.fg("muted", "└─"));
+			expect(hoveredJoined).toContain(theme.fg("text", "… +2 lines"));
+			expect(hoveredJoined).toContain(theme.fg("muted", "(ctrl+o to expand)"));
+
+			// Subsequent moves while still hovered do not request redundant re-renders.
+			const stayResult = component.handleMouse({ ...moveEvent, x: 10 });
+			expect(stayResult?.handled).toBe(true);
+			expect(stayResult?.render).toBe(false);
+
+			// A stale leave on the pre-updateDisplay region does not clear active hover.
+			const staleLeave = enterResult!.target.component.handleMouse?.({
+				...moveEvent,
+				type: "leave",
+				x: -1,
+				y: -1,
+				screenX: -1,
+				screenY: -1,
+			});
+			expect(staleLeave?.render).toBe(false);
+
+			// Dispatching leave to the active hovered target restores dim styling.
+			const leaveResult = stayResult!.target.component.handleMouse?.({
+				...moveEvent,
+				type: "leave",
+				x: -1,
+				y: -1,
+				screenX: -1,
+				screenY: -1,
+			});
+			expect(leaveResult?.handled).toBe(true);
+			expect(leaveResult?.render).toBe(true);
+			const afterLeaveJoined = component.render(100).join("\n");
+			expect(afterLeaveJoined).toContain(theme.fg("dim", "└─"));
+			expect(afterLeaveJoined).toContain(theme.fg("muted", "… +2 lines"));
+			expect(afterLeaveJoined).toContain(theme.fg("dim", "(ctrl+o to expand)"));
+		} finally {
+			setKeybindings(previousKeybindings);
 		}
 	});
 });

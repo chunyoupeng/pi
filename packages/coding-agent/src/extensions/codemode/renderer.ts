@@ -27,8 +27,9 @@ interface CodemodeRenderState {
 	scriptHighlighter?: CodeHighlighter;
 }
 
-function expandHint(theme: Theme, hidden: number, noun: string): string {
-	return `${theme.fg("muted", `... (${hidden} more ${noun},`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+function expandHint(theme: Theme, hidden: number, noun: string, hovered = false): string {
+	const color = hovered ? "text" : "muted";
+	return `${theme.fg(color, `... (${hidden} more ${noun},`)} ${keyHint("app.tools.expand", "to expand", hovered)}${theme.fg(color, ")")}`;
 }
 
 function formatDuration(ms: number | undefined): string {
@@ -97,7 +98,7 @@ export const codemodeRenderers: Pick<
 							text: highlighted,
 							maxVisualLines: CODE_PREVIEW_LINES,
 							keep: "start",
-							formatHint: (hidden) => expandHint(theme, hidden, "lines"),
+							formatHint: (hidden) => expandHint(theme, hidden, "lines", context.hovered),
 						}),
 			);
 		}
@@ -112,8 +113,9 @@ export const codemodeRenderers: Pick<
 			const shown = options.expanded ? calls : calls.slice(-CALL_PREVIEW_COUNT);
 			const lines = shown.map((call) => formatCall(call, theme, options.expanded));
 			if (shown.length < calls.length) {
+				const color = context.hovered ? "text" : "muted";
 				lines.unshift(
-					`${theme.fg("muted", `... (${calls.length - shown.length} earlier calls,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+					`${theme.fg(color, `... (${calls.length - shown.length} earlier calls,`)} ${keyHint("app.tools.expand", "to expand", context.hovered)}${theme.fg(color, ")")}`,
 				);
 			}
 			// Collapsed rows hide earlier calls, so the total covers every call.
@@ -149,7 +151,7 @@ export const codemodeRenderers: Pick<
 						text: styled,
 						maxVisualLines: OUTPUT_PREVIEW_LINES,
 						keep: "start",
-						formatHint: (hidden) => expandHint(theme, hidden, "lines"),
+						formatHint: (hidden) => expandHint(theme, hidden, "lines", context.hovered),
 					}),
 				);
 				// The collapsed preview hides the truncation notice at the end, so name the file here.

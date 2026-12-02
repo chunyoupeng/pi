@@ -39,8 +39,10 @@ export function keyDisplayText(keybinding: Keybinding): string {
 	return formatKeys(getKeybindings().getKeys(keybinding), { capitalize: true });
 }
 
-export function keyHint(keybinding: Keybinding, description: string): string {
-	return theme.fg("dim", keyText(keybinding)) + theme.fg("muted", ` ${description}`);
+export function keyHint(keybinding: Keybinding, description: string, hovered = false): string {
+	return (
+		theme.fg(hovered ? "muted" : "dim", keyText(keybinding)) + theme.fg(hovered ? "text" : "muted", ` ${description}`)
+	);
 }
 
 export function rawKeyHint(key: string, description: string): string {

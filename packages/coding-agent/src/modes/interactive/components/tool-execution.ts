@@ -72,6 +72,8 @@ export class ToolExecutionComponent extends Container implements ToolCallHandle 
 	private toolCallId: string;
 	private args: any;
 	private expanded = false;
+	private hovered = false;
+	private hoveredRegion: MouseRegion | undefined;
 	private previewCollapsed = false;
 	private showImages: boolean;
 	private imageWidthCells: number;
@@ -124,7 +126,7 @@ export class ToolExecutionComponent extends Container implements ToolCallHandle 
 		this.callGutter = new Gutter({ width: CALL_GUTTER_WIDTH, marker: () => this.renderStatusBullet() });
 		this.resultGutter = new Gutter({
 			width: RESULT_GUTTER_WIDTH,
-			marker: () => `  ${theme.fg("dim", RESULT_BRANCH)}`,
+			marker: () => `  ${theme.fg(this.hovered && !this.expanded ? "muted" : "dim", RESULT_BRANCH)}`,
 		});
 
 		if (this.hasRendererDefinition()) {
@@ -172,13 +174,14 @@ export class ToolExecutionComponent extends Container implements ToolCallHandle 
 			argsComplete: this.argsComplete,
 			isPartial: this.isPartial,
 			expanded: this.expanded,
+			hovered: this.hovered && !this.expanded,
 			previewCollapsed: this.isPreviewHidden(),
 			showImages: this.showImages,
 			isError: this.result?.isError ?? false,
 			durationMs: this.isPartial ? undefined : this.result?.durationMs,
 			outputPad: this.outputPad,
 			keyText,
-			keyHint,
+			keyHint: (action, description) => keyHint(action, description, this.hovered && !this.expanded),
 		};
 	}
 
@@ -227,17 +230,43 @@ export class ToolExecutionComponent extends Container implements ToolCallHandle 
 		const remaining = lines.length - displayLines.length;
 		let text = displayLines.map((line) => theme.fg("toolOutput", line)).join("\n");
 		if (remaining > 0) {
-			text += `${theme.fg("muted", `\n... (${remaining} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+			const hovered = this.hovered && !this.expanded;
+			const mutedColor = hovered ? "text" : "muted";
+			text += `${theme.fg(mutedColor, `\n... (${remaining} more lines,`)} ${keyHint("app.tools.expand", "to expand", hovered)}${theme.fg(mutedColor, ")")}`;
 		}
 		return new Text(text, 0, 0);
 	}
 
+	private setHoveredRegion(region: MouseRegion, hovered: boolean): boolean {
+		if (hovered) {
+			this.hoveredRegion = region;
+			if (this.hovered) return false;
+			this.hovered = true;
+			this.updateDisplay();
+			return true;
+		}
+		if (this.hoveredRegion !== region) return false;
+		this.hoveredRegion = undefined;
+		if (!this.hovered) return false;
+		this.hovered = false;
+		this.updateDisplay();
+		return true;
+	}
+
 	private createResultRegion(component: Component): MouseRegion {
-		return new MouseRegion(component, (event) => {
+		const region = new MouseRegion(component, (event) => {
+			if (event.type === "move") {
+				if (!this.result || this.expanded) return undefined;
+				return { handled: true, render: this.setHoveredRegion(region, true) };
+			}
+			if (event.type === "leave") {
+				return { handled: true, render: this.setHoveredRegion(region, false) };
+			}
 			if (!this.result || event.type !== "click" || event.button !== "left") return undefined;
 			this.setExpanded(!this.expanded);
 			return { handled: true };
 		});
+		return region;
 	}
 
 	/**
@@ -274,6 +303,10 @@ export class ToolExecutionComponent extends Container implements ToolCallHandle 
 
 	setExpanded(expanded: boolean): void {
 		this.expanded = expanded;
+		if (expanded) {
+			this.hovered = false;
+			this.hoveredRegion = undefined;
+		}
 		this.updateDisplay();
 	}
 

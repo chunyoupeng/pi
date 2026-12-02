@@ -109,8 +109,9 @@ function formatCompactReadCall(
 	classification: CompactReadClassification,
 	args: ReadRenderArgs | undefined,
 	theme: Theme,
+	hovered = false,
 ): string {
-	const expandHint = theme.fg("dim", ` (${keyText("app.tools.expand")} to expand)`);
+	const expandHint = theme.fg(hovered ? "text" : "dim", ` (${keyText("app.tools.expand")} to expand)`);
 	if (classification.kind === "skill") {
 		return (
 			theme.fg("customMessageLabel", `\x1b[1m[skill]\x1b[22m `) +
@@ -151,6 +152,7 @@ export function formatReadResult(
 	_cwd: string,
 	isError: boolean,
 	width: number,
+	hovered = false,
 ): string {
 	const unsupportedBy = result.details?.imageUnsupportedByModel;
 	const imageWarning = unsupportedBy
@@ -165,6 +167,7 @@ export function formatReadResult(
 			maxLines: TOOL_PREVIEW_LINES,
 			styleLine: (line) => theme.fg("error", replaceTabs(line)),
 			width,
+			hovered,
 		})}`;
 	}
 
@@ -196,11 +199,12 @@ export function formatReadResult(
 				maxLines: TOOL_PREVIEW_LINES,
 				styleLine: (line) => theme.fg("muted", replaceTabs(line)),
 				width,
+				hovered,
 			});
 		}
 	} else {
 		const lineCount = countReadLines(result);
-		text = theme.fg("muted", `Read ${lineCount} ${lineCount === 1 ? "line" : "lines"}`);
+		text = theme.fg(hovered ? "text" : "muted", `Read ${lineCount} ${lineCount === 1 ? "line" : "lines"}`);
 	}
 
 	const truncation = result.details?.truncation;
@@ -222,7 +226,9 @@ export const readRenderers: Pick<ToolDefinition<any, ReadToolDetails | undefined
 		const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
 		const classification = !context.expanded ? getCompactReadClassification(args, context.cwd) : undefined;
 		text.setText(
-			classification ? formatCompactReadCall(classification, args, theme) : formatReadCall(args, theme, context.cwd),
+			classification
+				? formatCompactReadCall(classification, args, theme, context.hovered)
+				: formatReadCall(args, theme, context.cwd),
 		);
 		return text;
 	},
@@ -238,6 +244,7 @@ export const readRenderers: Pick<ToolDefinition<any, ReadToolDetails | undefined
 				context.cwd,
 				context.isError,
 				width,
+				context.hovered,
 			),
 		);
 		return text;

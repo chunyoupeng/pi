@@ -511,6 +511,8 @@ export interface ToolRenderContext<TState = any, TArgs = any> extends Keybinding
 	isPartial: boolean;
 	/** Whether the result view is expanded. */
 	expanded: boolean;
+	/** Whether the pointer is hovering over this collapsed tool block in interactive TUI mode. */
+	hovered?: boolean;
 	/** Whether the tool preview is hidden after its turn finishes. */
 	previewCollapsed?: boolean;
 	/** Whether inline images are currently shown in the TUI. */

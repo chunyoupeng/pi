@@ -244,6 +244,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private mousePressTarget?: TuiMouseDispatchTarget;
 	private mousePressPoint?: { x: number; y: number };
 	private mousePressMoved = false;
+	private hoveredTarget?: TuiMouseDispatchTarget;
 	private lastComponentClick?: {
 		timestamp: number;
 		count: number;
@@ -377,6 +378,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.pressedUrl = undefined;
 		this.selectionDragged = false;
 		this.clearComponentMouseGesture();
+		this.hoveredTarget = undefined;
 		this.lastComponentClick = undefined;
 		this.resetRenderState();
 		const term = process.env.TERM?.toLowerCase() ?? "";
@@ -402,6 +404,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.stopScrollbarHover();
 		this.stopScrollbarDrag();
 		this.clearComponentMouseGesture();
+		this.hoveredTarget = undefined;
 		this.flashes.dispose();
 		if (!this.altScreenActive) return;
 		this.terminal.write(
@@ -921,6 +924,25 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.selectionDragged = false;
 	}
 
+	private clearComponentHover(): boolean {
+		const target = this.hoveredTarget;
+		if (!target) return false;
+		this.hoveredTarget = undefined;
+		const leaveEvent = this.createMouseEvent("leave", 3, -1, -1);
+		const result = this.dispatchMouseToTarget(leaveEvent, target);
+		return result ? this.applyMouseDispatchResult(leaveEvent, result) : false;
+	}
+
+	private updateComponentHover(nextTarget: TuiMouseDispatchTarget | undefined): boolean {
+		if (this.hoveredTarget?.component === nextTarget?.component) {
+			this.hoveredTarget = nextTarget;
+			return false;
+		}
+		const leaveRender = this.clearComponentHover();
+		this.hoveredTarget = nextTarget;
+		return leaveRender;
+	}
+
 	private handleMouseEvent(raw: SgrMouseEvent): void {
 		const isMotion = (raw.button & 32) !== 0;
 		const type: TuiMouseEvent["type"] = raw.release
@@ -955,20 +977,34 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			return;
 		}
 
-		if (this.handleSearchMouseEvent(raw)) return;
+		if (this.handleSearchMouseEvent(raw)) {
+			if (type === "move" && this.clearComponentHover()) this.requestRender();
+			return;
+		}
 
 		const overlay = this.dispatchMouseToOverlay(event);
 		if (!overlay.hit) {
-			if (this.handleScrollToEndIndicatorMouseEvent(raw)) return;
+			if (this.handleScrollToEndIndicatorMouseEvent(raw)) {
+				if (type === "move" && this.clearComponentHover()) this.requestRender();
+				return;
+			}
 			const scrollbarHandled = this.handleScrollbarMouseEvent(raw);
 			if (!this.scrollbarDrag) this.updateScrollbarHover(raw.x, raw.y);
-			if (scrollbarHandled) return;
+			if (scrollbarHandled || (type === "move" && this.scrollbarHover)) {
+				if (type === "move" && this.clearComponentHover()) this.requestRender();
+				return;
+			}
 		} else {
 			this.stopScrollbarHover();
 		}
 
 		const result = overlay.result ?? (overlay.hit ? undefined : this.dispatchMouseToLayout(event));
-		if (result) {
+		if (type === "move") {
+			const leaveRender = this.updateComponentHover(result?.target);
+			const moveRender = result ? this.applyMouseDispatchResult(event, result) : false;
+			if (leaveRender || moveRender) this.requestRender();
+			if (result) return;
+		} else if (result) {
 			const render = this.applyMouseDispatchResult(event, result);
 			if (type === "press") {
 				this.clearTextSelection();
@@ -1023,10 +1059,15 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		const primary = this.getPrimaryScrollView();
 		if (remaining !== 0 && !seen.has(primary)) primary.scrollBy(remaining);
+		const hoverCleared = this.clearComponentHover();
 		this.updateScrollbarHover(event.x, event.y);
 		// Scrolling moves the viewport only. Reusing the previous component output keeps a wheel
 		// frame O(viewport); re-rendering a long transcript on every wheel event saturated a core.
-		this.requestViewRender();
+		if (hoverCleared) {
+			this.requestRender();
+		} else {
+			this.requestViewRender();
+		}
 	}
 
 	private parseSgrMouseEvent(data: string): SgrMouseEvent | undefined {

@@ -168,6 +168,7 @@ function formatWriteResult(
 	theme: Theme,
 	highlighter: CodeHighlighter,
 	cwd: string,
+	hovered = false,
 ): string {
 	if (result.isError) {
 		const output = result.content
@@ -182,7 +183,7 @@ function formatWriteResult(
 	const rawPath = str(args.file_path ?? args.path);
 	const lineCount = countContentLines(args.content);
 	const summary = `${theme.fg("muted", `Wrote ${theme.bold(String(lineCount))} ${lineCount === 1 ? "line" : "lines"} to `)}${renderToolPath(rawPath, theme, cwd)}`;
-	const preview = formatWritePreview(rawPath, args.content, options.expanded, theme, highlighter);
+	const preview = formatWritePreview(rawPath, args.content, options.expanded, theme, highlighter, hovered);
 	return preview ? `${summary}\n${preview}` : summary;
 }
 /** The file's first lines (all of them when expanded), numbered and highlighted by its extension. */
@@ -192,6 +193,7 @@ function formatWritePreview(
 	expanded: boolean,
 	theme: Theme,
 	highlighter: CodeHighlighter,
+	hovered = false,
 ): string {
 	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
 	const source = replaceTabs(normalizeDisplayText(content));
@@ -202,7 +204,7 @@ function formatWritePreview(
 	const numberWidth = Math.max(LINE_NUMBER_MIN_WIDTH, String(shown.length).length);
 	const body = shown.map((line, index) => `${theme.fg("dim", String(index + 1).padStart(numberWidth))} ${line}`);
 	if (shown.length < lines.length) {
-		body.push(formatOmittedLinesHint(lines.length - shown.length, theme));
+		body.push(formatOmittedLinesHint(lines.length - shown.length, theme, hovered));
 	}
 	return body.join("\n");
 }
@@ -244,6 +246,7 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 				theme,
 				component.highlighter,
 				context.cwd,
+				context.hovered,
 			),
 		);
 		return component;

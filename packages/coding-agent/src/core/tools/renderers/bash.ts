@@ -40,6 +40,7 @@ function rebuildBashResultRenderComponent(
 	showImages: boolean,
 	isError: boolean,
 	timerText: string | undefined,
+	hovered: boolean,
 ): void {
 	component.clear();
 
@@ -74,6 +75,7 @@ function rebuildBashResultRenderComponent(
 						styleLine,
 						trailingNote: timerText,
 						width,
+						hovered,
 					})}`,
 			),
 		);
@@ -141,6 +143,7 @@ export function createShellRenderers(prompt: string): Pick<ToolDefinition<any, a
 				context.showImages,
 				context.isError,
 				timerText,
+				Boolean(context.hovered),
 			);
 			component.invalidate();
 			return component;

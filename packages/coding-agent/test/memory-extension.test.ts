@@ -1100,4 +1100,90 @@ describe("memory render helpers", () => {
 		expect(rendered).toContain("[g1]");
 		expect(rendered).toContain("[p1]");
 	});
+
+	it("folds memory get body to 5 visual lines and links to at most 3 single-line entries when collapsed", () => {
+		const ansiColor: Record<string, string> = {
+			dim: "\x1b[38;5;240m",
+			muted: "\x1b[38;5;246m",
+			text: "\x1b[38;5;255m",
+			accent: "\x1b[38;5;141m",
+			warning: "\x1b[38;5;220m",
+		};
+		const colorTheme = {
+			fg: (color: string, text: string) => `${ansiColor[color] ?? ""}${text}\x1b[39m`,
+			bold: (text: string) => text,
+		} as unknown as Theme;
+		const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+		const longEntry = entry("cfca-decisions", "CFCA decisions", {
+			category: "decision",
+			body: Array.from({ length: 8 }, (_, i) => `Body line ${i + 1}`).join("\n"),
+		});
+		const links = {
+			linked: [
+				entry("link-1", "First outgoing link with a very long title that should clip cleanly on one line"),
+				entry("link-2", "Second outgoing link"),
+			],
+			linkedFrom: [
+				entry("back-1", "First backlink"),
+				entry("back-2", "Second backlink"),
+				entry("back-3", "Third backlink"),
+			],
+			missing: [],
+		};
+		const result = {
+			content: [],
+			details: { action: "get" as const, scope: "project" as const, entry: longEntry, links },
+		};
+
+		const collapsed = renderToolResult(result, { expanded: false }, colorTheme, {
+			hovered: false,
+			keyText: () => "ctrl+o",
+		})
+			.render(60)
+			.map((line) => line.trimEnd());
+		const collapsedPlain = collapsed.map(strip);
+
+		// Header + 5 body lines + body fold hint + 3 links + link fold hint = 11 lines.
+		expect(collapsedPlain).toHaveLength(11);
+		expect(collapsedPlain[0]).toContain("[cfca-decisions]");
+		expect(collapsedPlain.slice(1, 6)).toEqual([
+			"Body line 1",
+			"Body line 2",
+			"Body line 3",
+			"Body line 4",
+			"Body line 5",
+		]);
+		expect(collapsedPlain[6]).toBe("… +3 lines");
+		expect(collapsedPlain[7]).toMatch(/^-> \[link-1\] .*…$/);
+		expect(collapsedPlain[8]).toContain("-> [link-2]");
+		expect(collapsedPlain[9]).toContain("<- [back-1]");
+		expect(collapsedPlain[10]).toBe("… +2 links (ctrl+o to expand)");
+		expect(collapsed[10]).toContain(
+			`${ansiColor.muted}… +2 links\x1b[39m ${ansiColor.dim}(ctrl+o to expand)\x1b[39m`,
+		);
+
+		// Hovering brightens the fold hints from muted/dim to text/muted.
+		const hovered = renderToolResult(result, { expanded: false }, colorTheme, {
+			hovered: true,
+			keyText: () => "ctrl+o",
+		})
+			.render(60)
+			.map((line) => line.trimEnd());
+		expect(hovered[6]).toContain(`${ansiColor.text}… +3 lines\x1b[39m`);
+		expect(hovered[10]).toContain(`${ansiColor.text}… +2 links\x1b[39m ${ansiColor.muted}(ctrl+o to expand)\x1b[39m`);
+
+		// Expanded view renders full body and every link without fold hints.
+		const expandedText = strip(
+			renderToolResult(result, { expanded: true }, colorTheme, {
+				hovered: false,
+				keyText: () => "ctrl+o",
+			})
+				.render(60)
+				.join("\n"),
+		);
+		expect(expandedText).toContain("Body line 8");
+		expect(expandedText).toContain("<- [back-3]");
+		expect(expandedText).not.toContain("to expand");
+	});
 });

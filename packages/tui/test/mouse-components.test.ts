@@ -2,8 +2,10 @@ import assert from "node:assert";
 import { describe, it } from "node:test";
 import { Editor, type EditorTheme } from "../src/components/editor.ts";
 import { Input } from "../src/components/input.ts";
+import { MouseRegion } from "../src/components/mouse-region.ts";
 import { SelectList, type SelectListTheme } from "../src/components/select-list.ts";
 import { SettingsList, type SettingsListTheme } from "../src/components/settings-list.ts";
+import { Text } from "../src/components/text.ts";
 import { Container, type TuiMouseEvent, type TuiMouseEventType } from "../src/tui.ts";
 import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
@@ -306,6 +308,85 @@ describe("mouse-aware components", () => {
 
 		assert.deepStrictEqual(copied, ["hello"]);
 		assert.deepStrictEqual(editor.getCursor(), cursorBefore);
+		tui.stop();
+	});
+
+	it("dispatches move and leave hover transitions across components and on wheel scroll", async () => {
+		const terminal = new VirtualTerminal(30, 5);
+		const tui = new TuiAltScreen(terminal);
+		let hoveredA = false;
+		let hoveredB = false;
+		const textA = new Text("alpha", 0, 0);
+		const textB = new Text("beta", 0, 0);
+		const events: string[] = [];
+
+		const regionA = new MouseRegion(textA, (event) => {
+			if (event.type === "move") {
+				events.push("A:move");
+				if (hoveredA) return { handled: true, render: false };
+				hoveredA = true;
+				textA.setText("ALPHA");
+				return { handled: true, render: true };
+			}
+			if (event.type === "leave") {
+				events.push("A:leave");
+				if (!hoveredA) return { handled: true, render: false };
+				hoveredA = false;
+				textA.setText("alpha");
+				return { handled: true, render: true };
+			}
+			return undefined;
+		});
+		const regionB = new MouseRegion(textB, (event) => {
+			if (event.type === "move") {
+				events.push("B:move");
+				if (hoveredB) return { handled: true, render: false };
+				hoveredB = true;
+				textB.setText("BETA");
+				return { handled: true, render: true };
+			}
+			if (event.type === "leave") {
+				events.push("B:leave");
+				if (!hoveredB) return { handled: true, render: false };
+				hoveredB = false;
+				textB.setText("beta");
+				return { handled: true, render: true };
+			}
+			return undefined;
+		});
+
+		tui.addChild(regionA);
+		tui.addChild(regionB);
+		tui.addChild(new Text("plain", 0, 0));
+		tui.start();
+		await terminal.waitForRender();
+
+		// Move onto row 1 (regionA): button 35 = motion (32) + no button (3).
+		terminal.sendInput("\x1b[<35;2;1M");
+		await terminal.waitForRender();
+		assert.strictEqual(hoveredA, true);
+		assert.strictEqual(hoveredB, false);
+
+		// Move onto row 2 (regionB): regionA receives leave, regionB receives move.
+		terminal.sendInput("\x1b[<35;2;2M");
+		await terminal.waitForRender();
+		assert.strictEqual(hoveredA, false);
+		assert.strictEqual(hoveredB, true);
+
+		// Move onto row 3 (plain text): regionB receives leave.
+		terminal.sendInput("\x1b[<35;2;3M");
+		await terminal.waitForRender();
+		assert.strictEqual(hoveredB, false);
+
+		// Re-enter regionA then scroll wheel down (button 65): hover clears on wheel.
+		terminal.sendInput("\x1b[<35;2;1M");
+		await terminal.waitForRender();
+		assert.strictEqual(hoveredA, true);
+		terminal.sendInput("\x1b[<65;2;1M");
+		await terminal.waitForRender();
+		assert.strictEqual(hoveredA, false);
+		assert.deepStrictEqual(events, ["A:move", "B:move", "A:leave", "B:leave", "A:move", "A:leave"]);
+
 		tui.stop();
 	});
 });

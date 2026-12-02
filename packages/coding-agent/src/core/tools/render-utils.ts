@@ -223,13 +223,15 @@ export type CollapsedOutputOptions = {
 	 * collapsed block keeps a fixed height even when individual lines wrap.
 	 */
 	width?: number;
+	/** Brighten the omitted-lines hint when hovered in interactive TUI mode. */
+	hovered?: boolean;
 };
 
 /** `… +12 lines (ctrl+o to expand)`, announcing what a collapsed block hides. */
-export function formatOmittedLinesHint(omitted: number, theme: Theme): string {
-	const label = theme.fg("muted", `… +${omitted} ${omitted === 1 ? "line" : "lines"}`);
+export function formatOmittedLinesHint(omitted: number, theme: Theme, hovered = false): string {
+	const label = theme.fg(hovered ? "text" : "muted", `… +${omitted} ${omitted === 1 ? "line" : "lines"}`);
 	const key = keyText("app.tools.expand");
-	return key ? `${label} ${theme.fg("dim", `(${key} to expand)`)}` : label;
+	return key ? `${label} ${theme.fg(hovered ? "muted" : "dim", `(${key} to expand)`)}` : label;
 }
 
 /**
@@ -272,7 +274,7 @@ export function formatCollapsedOutput(raw: string, theme: Theme, options: Collap
 		const hintAfter = showHint && (!options.fromEnd || options.hintPosition === "after");
 		const hintBefore = showHint && !hintAfter;
 		if (hintBefore) {
-			parts.push(formatOmittedLinesHint(fold.skippedCount, theme));
+			parts.push(formatOmittedLinesHint(fold.skippedCount, theme, options.hovered));
 		}
 		if (fold.visualLines.length > 0) {
 			parts.push(fold.visualLines.join("\n"));
@@ -280,8 +282,8 @@ export function formatCollapsedOutput(raw: string, theme: Theme, options: Collap
 		if (hintAfter) {
 			parts.push(
 				note
-					? `${formatOmittedLinesHint(fold.skippedCount, theme)}${theme.fg("dim", " · ")}${note}`
-					: formatOmittedLinesHint(fold.skippedCount, theme),
+					? `${formatOmittedLinesHint(fold.skippedCount, theme, options.hovered)}${theme.fg("dim", " · ")}${note}`
+					: formatOmittedLinesHint(fold.skippedCount, theme, options.hovered),
 			);
 		} else if (note) {
 			parts.push(note);

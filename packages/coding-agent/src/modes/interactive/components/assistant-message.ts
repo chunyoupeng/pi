@@ -91,6 +91,8 @@ export class AssistantMessageComponent extends Container {
 	private messageId?: string;
 	private timestamp?: string;
 	private thinkingVisibilityOverrides = new Map<number, boolean>();
+	private hoveredThinkingRun: number | undefined;
+	private hoveredThinkingRegion: MouseRegion | undefined;
 	private markdownSlots: MarkdownSlot[] = [];
 	/** First content block rendered; earlier blocks were already shown by a component split off mid-stream. */
 	private contentStart = 0;
@@ -400,8 +402,13 @@ export class AssistantMessageComponent extends Container {
 					continue;
 				}
 				const thinking = thinkingBlocks.join("\n\n");
+				const thinkingHovered = hidden && this.hoveredThinkingRun === runIndex;
 				const thinkingComponent = hidden
-					? new Text(theme.italic(theme.fg("thinkingText", this.hiddenThinkingLabel)), 0, 0)
+					? new Text(
+							theme.italic(theme.fg(thinkingHovered ? "text" : "thinkingText", this.hiddenThinkingLabel)),
+							0,
+							0,
+						)
 					: markdownBlock(
 							"thinking",
 							thinking,
@@ -426,14 +433,33 @@ export class AssistantMessageComponent extends Container {
 									},
 								),
 						);
-				addVisibleChild(
-					new MouseRegion(thinkingComponent, (event) => {
-						if (event.type !== "click" || event.button !== "left") return undefined;
-						this.thinkingVisibilityOverrides.set(runIndex, !hidden);
+				const region = new MouseRegion(thinkingComponent, (event) => {
+					if (event.type === "move") {
+						if (!hidden) return undefined;
+						this.hoveredThinkingRegion = region;
+						if (this.hoveredThinkingRun === runIndex) return { handled: true, render: false };
+						this.hoveredThinkingRun = runIndex;
 						if (this.lastMessage) this.applyContent(this.lastMessage);
-						return { handled: true };
-					}),
-				);
+						return { handled: true, render: true };
+					}
+					if (event.type === "leave") {
+						if (this.hoveredThinkingRegion !== region) return { handled: true, render: false };
+						this.hoveredThinkingRegion = undefined;
+						if (this.hoveredThinkingRun !== runIndex) return { handled: true, render: false };
+						this.hoveredThinkingRun = undefined;
+						if (this.lastMessage) this.applyContent(this.lastMessage);
+						return { handled: true, render: true };
+					}
+					if (event.type !== "click" || event.button !== "left") return undefined;
+					if (this.hoveredThinkingRun === runIndex) {
+						this.hoveredThinkingRun = undefined;
+						this.hoveredThinkingRegion = undefined;
+					}
+					this.thinkingVisibilityOverrides.set(runIndex, !hidden);
+					if (this.lastMessage) this.applyContent(this.lastMessage);
+					return { handled: true };
+				});
+				addVisibleChild(region);
 				// Add spacing only when another visible assistant content block follows.
 				// This avoids a superfluous blank line before separately-rendered tool execution blocks.
 				needsSpacer = true;

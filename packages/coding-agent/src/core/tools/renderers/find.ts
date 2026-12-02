@@ -38,6 +38,7 @@ function formatFindResult(
 	options: ToolRenderResultOptions,
 	theme: Theme,
 	showImages: boolean,
+	hovered = false,
 ): string {
 	const output = getTextOutput(result, showImages).trim();
 	let text = "";
@@ -48,7 +49,7 @@ function formatFindResult(
 		const remaining = lines.length - maxLines;
 		text += `\n${displayLines.map((line) => theme.fg("toolOutput", line)).join("\n")}`;
 		if (remaining > 0) {
-			text += `\n${formatOmittedLinesHint(remaining, theme)}`;
+			text += `\n${formatOmittedLinesHint(remaining, theme, hovered)}`;
 		}
 	}
 
@@ -71,7 +72,7 @@ export const findRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 	},
 	renderResult(result, options, theme, context) {
 		const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-		text.setText(formatFindResult(result as any, options, theme, context.showImages));
+		text.setText(formatFindResult(result as any, options, theme, context.showImages, context.hovered));
 		return text;
 	},
 };

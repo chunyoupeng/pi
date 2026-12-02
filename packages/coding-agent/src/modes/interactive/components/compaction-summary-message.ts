@@ -13,6 +13,8 @@ import { createMarkdownTransform } from "./markdown-transform.ts";
  */
 export class CompactionSummaryMessageComponent extends Box {
 	private expanded = false;
+	private hovered = false;
+	private hoveredRegion: MouseRegion | undefined;
 	private message: CompactionSummaryMessage;
 	private markdownTheme: MarkdownTheme;
 	private markdownTransformers: readonly MarkdownTransformer[];
@@ -38,6 +40,10 @@ export class CompactionSummaryMessageComponent extends Box {
 
 	setExpanded(expanded: boolean): void {
 		this.expanded = expanded;
+		if (expanded) {
+			this.hovered = false;
+			this.hoveredRegion = undefined;
+		}
 		this.updateDisplay();
 	}
 
@@ -86,9 +92,9 @@ export class CompactionSummaryMessageComponent extends Box {
 			);
 		} else {
 			child = new Text(
-				theme.fg("muted", "Conversation compacted") +
+				theme.fg(this.hovered ? "text" : "muted", "Conversation compacted") +
 					" " +
-					theme.fg("dim", `(${tokenDetail}${keyText("app.tools.expand")} to expand)`),
+					theme.fg(this.hovered ? "muted" : "dim", `(${tokenDetail}${keyText("app.tools.expand")} to expand)`),
 				0,
 				0,
 			);
@@ -102,12 +108,27 @@ export class CompactionSummaryMessageComponent extends Box {
 			child,
 		);
 
-		this.addChild(
-			new MouseRegion(gutter, (event) => {
-				if (event.type !== "click" || event.button !== "left") return undefined;
-				this.setExpanded(!this.expanded);
-				return { handled: true };
-			}),
-		);
+		const region = new MouseRegion(gutter, (event) => {
+			if (event.type === "move") {
+				if (this.expanded) return undefined;
+				this.hoveredRegion = region;
+				if (this.hovered) return { handled: true, render: false };
+				this.hovered = true;
+				this.updateDisplay();
+				return { handled: true, render: true };
+			}
+			if (event.type === "leave") {
+				if (this.hoveredRegion !== region) return { handled: true, render: false };
+				this.hoveredRegion = undefined;
+				if (!this.hovered) return { handled: true, render: false };
+				this.hovered = false;
+				this.updateDisplay();
+				return { handled: true, render: true };
+			}
+			if (event.type !== "click" || event.button !== "left") return undefined;
+			this.setExpanded(!this.expanded);
+			return { handled: true };
+		});
+		this.addChild(region);
 	}
 }

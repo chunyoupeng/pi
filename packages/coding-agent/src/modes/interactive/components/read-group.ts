@@ -106,6 +106,7 @@ export class ReadGroupComponent extends Container {
 	private imageSources: Array<{ data: string; mimeType: string; widthCells: number }> = [];
 	private imageSpacers: Spacer[] = [];
 	private expanded = false;
+	private hovered = false;
 	private previewCollapsed = false;
 	private showImages: boolean;
 	private imageWidthCells: number;
@@ -129,6 +130,19 @@ export class ReadGroupComponent extends Container {
 		this.contentBox = new Box(0, 0);
 		this.callGutter = new Gutter({ width: CALL_GUTTER_WIDTH, marker: () => this.renderStatusBullet() });
 		this.contentRegion = new MouseRegion(this.contentBox, (event) => {
+			if (event.type === "move") {
+				if (!this.hasAnyResult() || this.expanded) return undefined;
+				if (this.hovered) return { handled: true, render: false };
+				this.hovered = true;
+				this.updateDisplay();
+				return { handled: true, render: true };
+			}
+			if (event.type === "leave") {
+				if (!this.hovered) return { handled: true, render: false };
+				this.hovered = false;
+				this.updateDisplay();
+				return { handled: true, render: true };
+			}
 			if (!this.hasAnyResult() || event.type !== "click" || event.button !== "left") return undefined;
 			this.setExpanded(!this.expanded);
 			this.ui.requestRender();
@@ -203,6 +217,7 @@ export class ReadGroupComponent extends Container {
 	setExpanded(expanded: boolean): void {
 		if (this.expanded === expanded) return;
 		this.expanded = expanded;
+		if (expanded) this.hovered = false;
 		this.updateDisplay();
 		this.syncBlink();
 	}
@@ -356,18 +371,22 @@ export class ReadGroupComponent extends Container {
 			count.total++;
 			if (!entry.result || entry.isPartial) count.running = true;
 		}
+		const hovered = this.hovered && !this.expanded;
+		const headerColor = hovered ? "muted" : "dim";
 		const parts = order.map((kind, index) => {
 			const { total, running } = counts.get(kind)!;
 			const labels = ACTIVITY_LABELS[kind];
 			const verb = running ? labels.running : labels.done;
 			const shownVerb = index === 0 ? verb : verb.charAt(0).toLowerCase() + verb.slice(1);
 			const noun = total === 1 ? labels.one : labels.many;
-			return `${theme.fg("dim", `${shownVerb} `)}${theme.fg("dim", theme.bold(String(total)))}${theme.fg("dim", ` ${noun}`)}`;
+			return `${theme.fg(headerColor, `${shownVerb} `)}${theme.fg(headerColor, theme.bold(String(total)))}${theme.fg(headerColor, ` ${noun}`)}`;
 		});
-		const suffix = this.isInProgress() ? theme.fg("dim", "...") : "";
+		const suffix = this.isInProgress() ? theme.fg(headerColor, "...") : "";
 		const hint =
-			!this.expanded && this.hasAnyResult() ? theme.fg("dim", ` (${keyText("app.tools.expand")} to expand)`) : "";
-		return `${parts.join(theme.fg("dim", ", "))}${suffix}${hint}`;
+			!this.expanded && this.hasAnyResult()
+				? theme.fg(hovered ? "text" : "dim", ` (${keyText("app.tools.expand")} to expand)`)
+				: "";
+		return `${parts.join(theme.fg(headerColor, ", "))}${suffix}${hint}`;
 	}
 
 	private formatEntryTarget(entry: ReadGroupEntry): string {
@@ -438,9 +457,11 @@ export class ReadGroupComponent extends Container {
 				const inCwd = relative(this.cwd, change.path);
 				const shownPath = inCwd && !inCwd.startsWith("..") && !isAbsolute(inCwd) ? inCwd : change.path;
 				const header = `${renderToolPath(shownPath, theme, this.cwd, { color: "muted" })}${theme.fg("dim", " · ")}${formatDiffSummary(change.diff, theme)}`;
+				const hovered = this.hovered && !this.expanded;
+				const hintColor = hovered ? "text" : "muted";
 				const hint =
 					hidden > 0
-						? `\n${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`
+						? `\n${theme.fg(hintColor, `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand", hovered)}${theme.fg(hintColor, ")")}`
 						: "";
 				return `${header}\n${renderDiff(shown.join("\n"), { filePath: change.path })}${hint}`;
 			})

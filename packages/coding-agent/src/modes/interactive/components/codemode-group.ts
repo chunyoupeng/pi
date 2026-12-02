@@ -63,6 +63,7 @@ export class CodemodeGroupComponent extends Container {
 	private readonly entries: CodemodeGroupEntry[] = [];
 	private readonly handles: ToolCallHandle[] = [];
 	private expanded = false;
+	private hovered = false;
 	private previewCollapsed = false;
 	private showImages: boolean;
 	private imageWidthCells: number;
@@ -82,9 +83,21 @@ export class CodemodeGroupComponent extends Container {
 		this.summaryGutter = new Gutter({ width: CALL_GUTTER_WIDTH, marker: () => this.renderStatusBullet() });
 		this.detailsGutter = new Gutter({
 			width: DETAILS_GUTTER_WIDTH,
-			marker: () => `  ${theme.fg("dim", DETAILS_BRANCH)}`,
+			marker: () => `  ${theme.fg(this.hovered ? "muted" : "dim", DETAILS_BRANCH)}`,
 		});
 		this.summaryRegion = new MouseRegion(this.summaryBox, (event) => {
+			if (event.type === "move") {
+				if (this.hovered) return { handled: true, render: false };
+				this.hovered = true;
+				this.updateDisplay();
+				return { handled: true, render: true };
+			}
+			if (event.type === "leave") {
+				if (!this.hovered) return { handled: true, render: false };
+				this.hovered = false;
+				this.updateDisplay();
+				return { handled: true, render: true };
+			}
 			if (event.type !== "click" || event.button !== "left") return undefined;
 			this.setExpanded(true);
 			this.ui.requestRender();
@@ -162,6 +175,7 @@ export class CodemodeGroupComponent extends Container {
 	setExpanded(expanded: boolean): void {
 		if (this.expanded === expanded) return;
 		this.expanded = expanded;
+		if (expanded) this.hovered = false;
 		for (const entry of this.entries) {
 			entry.component.setExpanded(expanded);
 		}
@@ -249,7 +263,7 @@ export class CodemodeGroupComponent extends Container {
 	private formatSummaryHeader(): string {
 		const title = theme.fg("toolTitle", theme.bold("Codemode"));
 		if (this.entries.length > 1) {
-			return `${title} ${theme.fg("dim", "·")} ${theme.fg("muted", `${this.entries.length} runs`)}`;
+			return `${title} ${theme.fg(this.hovered ? "muted" : "dim", "·")} ${theme.fg(this.hovered ? "text" : "muted", `${this.entries.length} runs`)}`;
 		}
 		return title;
 	}
@@ -275,17 +289,18 @@ export class CodemodeGroupComponent extends Container {
 			}
 		}
 
+		const subtleColor = this.hovered ? "muted" : "dim";
 		const parts: string[] = [];
 		for (const [name, count] of counts.entries()) {
-			parts.push(`${theme.fg(toolNameColor(name), name)} ${theme.fg("dim", `×${count}`)}`);
+			parts.push(`${theme.fg(toolNameColor(name), name)} ${theme.fg(subtleColor, `×${count}`)}`);
 		}
 		const failedCount = failedNestedCalls > 0 ? failedNestedCalls : failedScripts;
 		if (failedCount > 0) {
 			parts.push(theme.fg("error", `${failedCount} failed`));
 		}
 
-		const body = parts.join(` ${theme.fg("dim", "·")} `);
-		const duration = hasDuration ? theme.fg("dim", `(${formatDuration(totalDurationMs)})`) : "";
+		const body = parts.join(` ${theme.fg(subtleColor, "·")} `);
+		const duration = hasDuration ? theme.fg(subtleColor, `(${formatDuration(totalDurationMs)})`) : "";
 		if (body && duration) return `${body}  ${duration}`;
 		return body || duration || undefined;
 	}
