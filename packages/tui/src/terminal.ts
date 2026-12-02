@@ -541,7 +541,8 @@ export class ProcessTerminal implements Terminal {
 	restoreOnExit(before: string, after: string): void {
 		let sequence = before;
 		if (this.progressInterval) sequence += TERMINAL_PROGRESS_CLEAR_SEQUENCE;
-		sequence += "\x1b[?2004l";
+		// Focus reporting, which start() turns on, as stop() turns it off.
+		sequence += "\x1b[?2004l\x1b[?1004l";
 		if (this.keyboardProtocolPushed || this._kittyProtocolActive) sequence += "\x1b[<u";
 		if (this._modifyOtherKeysActive) sequence += "\x1b[>4;0m";
 		sequence += after;

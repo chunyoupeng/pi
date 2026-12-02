@@ -438,6 +438,11 @@ export {
 	type RpcExtensionUIResponse,
 	type RpcResponse,
 	type RpcSessionState,
+	type RpcSessionSummary,
+	type RpcSlashCommand,
+	type RpcSurfaceInput,
+	type RpcSurfaceKind,
+	type RpcThemeColors,
 	runPrintMode,
 	runRpcMode,
 } from "./modes/index.ts";

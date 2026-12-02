@@ -318,6 +318,12 @@ export interface ExtensionUIContext {
 	/** Set the current theme by name or Theme object. */
 	setTheme(theme: string | Theme): { success: boolean; error?: string };
 
+	/**
+	 * Whether `custom()`, component widgets, `setFooter()` and `setHeader()` show anything: always in interactive
+	 * mode, in RPC mode when the client renders extension surfaces, never in print or JSON mode.
+	 */
+	supportsComponents(): boolean;
+
 	/** Get current tool output expansion state. */
 	getToolsExpanded(): boolean;
 

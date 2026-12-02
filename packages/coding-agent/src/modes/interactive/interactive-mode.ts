@@ -3238,6 +3238,7 @@ export class InteractiveMode {
 				}
 				return result;
 			},
+			supportsComponents: () => true,
 			getToolsExpanded: () => this.toolOutputExpanded,
 			setToolsExpanded: (expanded) => this.setToolsExpanded(expanded),
 		};
@@ -4987,6 +4988,9 @@ export class InteractiveMode {
 		flushStreamedEntries();
 		if (renderedPendingTools.size === 0) {
 			sealActiveToolGroups(this.chatContainer);
+		}
+		for (const child of this.chatContainer.children) {
+			if (child instanceof ReadGroupComponent) child.showLatestCall();
 		}
 		for (const [toolCallId, component] of renderedPendingTools) {
 			this.pendingTools.set(toolCallId, component);

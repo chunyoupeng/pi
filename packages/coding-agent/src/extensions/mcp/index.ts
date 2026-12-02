@@ -1081,7 +1081,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			}
 			const { signal } = session;
 			let failure: string | undefined;
-			if (ctx.mode === "tui") {
+			if (ctx.ui.supportsComponents()) {
 				await showMcpManager(ctx, async (ui) => {
 					failure = await signInWithUi(ui, server);
 				});
@@ -1281,7 +1281,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			handler: async (args, ctx) => {
 				const [action, name, ...extra] = args.trim().split(/\s+/).filter(Boolean);
 				if (action === undefined) {
-					if (ctx.mode === "tui") await showMcpManager(ctx, (ui) => manage(ui, ctx));
+					if (ctx.ui.supportsComponents()) await showMcpManager(ctx, (ui) => manage(ui, ctx));
 					else {
 						await pending;
 						ctx.ui.notify(formatStatus(), "info");

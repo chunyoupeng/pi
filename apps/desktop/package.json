@@ -1,0 +1,32 @@
+{
+	"name": "pi-desktop",
+	"version": "0.0.1",
+	"private": true,
+	"type": "module",
+	"description": "Electron desktop app for pi, driving `pi --mode rpc`",
+	"main": "dist/main.mjs",
+	"scripts": {
+		"build": "node scripts/build.mjs",
+		"start": "node scripts/build.mjs && electron .",
+		"check": "node ../../scripts/biome-check.mjs && tsc --noEmit",
+		"format": "node ../../scripts/biome-check.mjs --write",
+		"test": "node --test test/*.test.ts"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"dependencies": {
+		"diff": "8.0.4",
+		"highlight.js": "10.7.3",
+		"marked": "18.0.11",
+		"react": "19.3.0",
+		"react-dom": "19.3.0"
+	},
+	"devDependencies": {
+		"@types/node": "22.19.19",
+		"@types/react": "19.2.14",
+		"@types/react-dom": "19.2.3",
+		"electron": "45.5.0",
+		"esbuild": "0.28.2"
+	}
+}

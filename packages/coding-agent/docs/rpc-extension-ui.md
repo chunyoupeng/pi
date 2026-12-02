@@ -5,7 +5,8 @@ Extensions can request user interaction through `ctx.ui`. In RPC mode, supported
 There are two categories of extension UI methods:
 
 - **Dialog methods** (`select`, `confirm`, `input`, `editor`): emit an `extension_ui_request` on stdout and block until the client sends back an `extension_ui_response` on stdin with the matching `id`.
-- **Fire-and-forget methods** (`notify`, `setStatus`, `setWidget`, `setTitle`, `set_editor_text`): emit an `extension_ui_request` on stdout but do not expect a response. The client can display the information or ignore it.
+- **Fire-and-forget methods** (`notify`, `setStatus`, `setWidget`, `setTitle`, `set_editor_text`, `setWorkingMessage`, `setWorkingVisible`, `setHiddenThinkingLabel`, `setToolsExpanded`, `setWorkingIndicator`): emit an `extension_ui_request` on stdout but do not expect a response. The client can display the information or ignore it.
+- **Surfaces** (`custom()`, component widgets, `setFooter()`, `setHeader()`, `setEditorComponent()`): off until the client opts in; see [Surfaces](#surfaces).
 
 If a dialog method includes a `timeout` field, the agent-side will auto-resolve with a default value when the timeout expires. The client does not need to track timeouts.
 
@@ -13,16 +14,35 @@ If a dialog method includes a `timeout` field, the agent-side will auto-resolve 
 
 Some `ExtensionUIContext` methods are not supported or degraded in RPC mode because they require direct terminal UI access:
 
-- `custom()` returns `undefined`.
-- `onTerminalInput()` returns a no-op unsubscribe function.
-- `setWorkingMessage()`, `setWorkingVisible()`, `setWorkingIndicator()`, `setHiddenThinkingLabel()`, `setFooter()`, `setHeader()`, `addAutocompleteProvider()`, `setEditorComponent()`, and `setToolsExpanded()` are no-ops.
-- `getEditorText()` returns `""` and `getEditorComponent()` returns `undefined`.
-- `getToolsExpanded()` returns `false`.
+- Without surfaces enabled, `custom()` returns `undefined`, and component widgets, `setFooter()`, `setHeader()` and `setEditorComponent()` show nothing. `ctx.ui.supportsComponents()` tells an extension which case applies.
+- `onTerminalInput()` returns a no-op unsubscribe function: the client sends no raw terminal input outside surfaces.
+- `addAutocompleteProvider()` is a no-op: the client completes its own editor.
+- `getEditorText()` returns the custom editor's text, or `""` for the client's own editor, which cannot be read synchronously.
 - `pasteToEditor()` delegates to `setEditorText()` without terminal paste handling.
-- `getAllThemes()` returns `[]`, and `getTheme()` returns `undefined`.
-- `setTheme()` returns `{ success: false, error: "Theme switching not supported in RPC mode" }`.
 
-Note: `ctx.mode` is `"rpc"` and `ctx.hasUI` is `true` in RPC mode because the dialog and fire-and-forget methods are functional via the extension UI sub-protocol. Use `ctx.mode === "tui"` to guard TUI-specific features like `custom()` that require a real terminal.
+`setTheme()` switches and saves the theme as interactive mode does and emits a `theme_changed` record; clients read the colors with [`get_theme`](rpc-commands.md#get_theme).
+
+Note: `ctx.mode` is `"rpc"` and `ctx.hasUI` is `true` in RPC mode because the dialog and fire-and-forget methods are functional via the extension UI sub-protocol. Use `ctx.ui.supportsComponents()` before showing components.
+
+## Surfaces
+
+A client that renders extension components opts in by sending its size in character cells:
+
+```json
+{"type": "extension_ui_surface_size", "columns": 100, "rows": 40}
+```
+
+From then on, each component an extension shows runs in a headless TUI in the Pi process, and every frame it renders arrives as a `surface` request. One surface keeps its `id` across frames; `lines` holds the rendered lines with ANSI styling, and `lines` is absent once the surface closed. `kind` is `custom` (a `custom()` call, which waits for its component to finish), `footer`, `header`, `widget` (with `key` and `placement`) or `editor` (a custom editor from `setEditorComponent()`, shown in place of the client's editor). When a custom editor submits, Pi emits `{"method": "editorSubmit", "text": "..."}`; the client submits the text as it submits its own editor's (a prompt, a steer while running, a command). Footers, headers and widgets set before the opt-in are shown then. Send the size again when it changes.
+
+```json
+{"type": "extension_ui_request", "id": "surface-1", "method": "surface", "kind": "custom", "lines": ["Pick a model", "> gpt-6", "  claude"]}
+```
+
+Key input goes to a surface as the bytes a terminal would send (`\r` for Enter, `\x1b` for Escape, `\x1b[A` for Up, `\x7f` for Backspace):
+
+```json
+{"type": "extension_ui_surface_input", "id": "surface-1", "data": "\u001b[B"}
+```
 
 ## Requests from Pi
 
@@ -168,6 +188,21 @@ Set the text in the input editor. Fire-and-forget.
   "text": "prefilled text for the user"
 }
 ```
+
+### setWorkingMessage, setWorkingVisible, setHiddenThinkingLabel, setToolsExpanded
+
+Interactive mode's working line text and visibility, the label shown for hidden thinking, and the tool output expansion state:
+
+```json
+{"type": "extension_ui_request", "id": "uuid-9", "method": "setWorkingMessage", "message": "Indexing files…"}
+{"type": "extension_ui_request", "id": "uuid-10", "method": "setWorkingVisible", "visible": false}
+{"type": "extension_ui_request", "id": "uuid-11", "method": "setHiddenThinkingLabel", "label": "Reasoning…"}
+{"type": "extension_ui_request", "id": "uuid-12", "method": "setToolsExpanded", "expanded": true}
+```
+
+An absent `message` or `label` restores the default.
+
+`setWorkingIndicator` carries the spinner's animation `frames` (an empty array hides it) and `intervalMs`; both are absent to restore the default.
 
 ## Responses to Pi
 

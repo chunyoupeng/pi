@@ -22,20 +22,26 @@ function count(haystack: string, needle: string): number {
 
 // Regression for #11170: exit paths that skip stop() left mouse tracking, focus reporting,
 // the Kitty keyboard protocol, bracketed paste, and the alternate screen enabled.
+// Focus reporting (?1004) has two owners: ProcessTerminal turns it on for the TUI's focus listeners, and alt-screen
+// mouse tracking turns it on to cancel selections on focus loss. Each turns it off once.
+const FOCUS_REPORTING_OFF = "\x1b[?1004l";
+
 describe("terminal restore on process exit", () => {
 	it("restores terminal modes when the process exits without stop()", () => {
 		const output = runFixture("exit");
-		for (const sequence of ["\x1b[?1006l", "\x1b[?1004l", "\x1b[?1003l", "\x1b[?1000l", "\x1b[<u", "\x1b[?2004l"]) {
+		for (const sequence of ["\x1b[?1006l", "\x1b[?1003l", "\x1b[?1000l", "\x1b[<u", "\x1b[?2004l"]) {
 			assert.equal(count(output, sequence), 1, JSON.stringify(sequence));
 		}
+		assert.equal(count(output, FOCUS_REPORTING_OFF), 2);
 		assert.ok(output.indexOf("\x1b[<u") < output.indexOf("\x1b[?1049l"), "Kitty pop must precede leaving alt screen");
 		assert.ok(output.endsWith("\x1b[?1049l\x1b[?25h"));
 	});
 
 	it("does not restore twice after a normal stop()", () => {
 		const output = runFixture("stop");
-		for (const sequence of ["\x1b[?1006l", "\x1b[?1004l", "\x1b[<u", "\x1b[?2004l", "\x1b[?1049l"]) {
+		for (const sequence of ["\x1b[?1006l", "\x1b[<u", "\x1b[?2004l", "\x1b[?1049l"]) {
 			assert.equal(count(output, sequence), 1, JSON.stringify(sequence));
 		}
+		assert.equal(count(output, FOCUS_REPORTING_OFF), 2);
 	});
 });

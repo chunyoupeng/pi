@@ -271,7 +271,7 @@
         }
       ],
       "description": "Controls agent-initiated workspace switching via switch_workspace: \"workspace\" allows switching within the launch directory or allowedWorkspaces without prompting and asks outside; \"ask\" always confirms; \"allow\" switches without prompting; \"off\" disables agent switching (manual /cd still works).",
-      "default": "workspace"
+      "default": "allow"
     },
     "allowedWorkspaces": {
       "type": "array",

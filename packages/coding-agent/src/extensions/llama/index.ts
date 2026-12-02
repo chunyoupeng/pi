@@ -183,7 +183,7 @@ export default function llamaExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("llama", {
 		description: "Manage llama.cpp router models",
 		handler: async (_args, ctx) => {
-			if (ctx.mode !== "tui") {
+			if (!ctx.ui.supportsComponents()) {
 				ctx.ui.notify("/llama is available in interactive mode", "warning");
 				return;
 			}

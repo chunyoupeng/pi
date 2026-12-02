@@ -124,6 +124,7 @@ describe("btw extension index", () => {
 					notifications.push({ message: msg, level });
 				}),
 				custom: vi.fn(),
+				supportsComponents: () => true,
 			},
 			...overrides,
 		} as unknown as ExtensionCommandContext;

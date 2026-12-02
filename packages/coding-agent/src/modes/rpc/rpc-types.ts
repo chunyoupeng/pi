@@ -66,6 +66,14 @@ export type RpcCommand =
 	| { id?: string; type: "get_tree" }
 	| { id?: string; type: "get_last_assistant_text" }
 	| { id?: string; type: "set_session_name"; name: string }
+	| { id?: string; type: "list_sessions"; scope: "cwd" | "all" }
+	| { id?: string; type: "navigate_tree"; entryId: string; summarize?: boolean; customInstructions?: string }
+	| { id?: string; type: "abort_branch_summary" }
+
+	// Themes
+	| { id?: string; type: "get_themes" }
+	| { id?: string; type: "get_theme"; appearance: "light" | "dark" }
+	| { id?: string; type: "set_theme"; setting: string }
 
 	// Messages
 	| { id?: string; type: "get_messages" }
@@ -103,9 +111,38 @@ export interface RpcSessionState {
 	sessionFile?: string;
 	sessionId: string;
 	sessionName?: string;
+	/** The session's working directory; it changes when an extension switches the workspace. */
+	cwd: string;
 	autoCompactionEnabled: boolean;
 	messageCount: number;
 	pendingMessageCount: number;
+}
+
+/**
+ * The active theme for a client with the given appearance. `colors` (theme token to CSS color) and the rest are
+ * absent for the `system` theme, which follows a terminal's own palette.
+ */
+export interface RpcThemeColors {
+	/** The `theme` setting: a theme name, or `light/dark` names chosen by appearance. */
+	setting: string;
+	/** The theme the setting resolves to for the requested appearance. */
+	name: string;
+	appearance?: "light" | "dark";
+	colors?: Record<string, string>;
+	exportColors?: { pageBg?: string; cardBg?: string; infoBg?: string };
+}
+
+/** A stored session as `list_sessions` reports it: `SessionInfo` without its full text, dates as ISO strings. */
+export interface RpcSessionSummary {
+	path: string;
+	id: string;
+	cwd: string;
+	name?: string;
+	parentSessionPath?: string;
+	created: string;
+	modified: string;
+	messageCount: number;
+	firstMessage: string;
 }
 
 // ============================================================================
@@ -228,6 +265,32 @@ export type RpcResponse =
 			data: { text: string | null };
 	  }
 	| { id?: string; type: "response"; command: "set_session_name"; success: true }
+	| {
+			id?: string;
+			type: "response";
+			command: "list_sessions";
+			success: true;
+			data: { sessions: RpcSessionSummary[] };
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "navigate_tree";
+			success: true;
+			data: { editorText?: string; cancelled: boolean; aborted?: boolean };
+	  }
+	| { id?: string; type: "response"; command: "abort_branch_summary"; success: true }
+
+	// Themes
+	| {
+			id?: string;
+			type: "response";
+			command: "get_themes";
+			success: true;
+			data: { setting: string | undefined; themes: Array<{ name: string; path: string | undefined }> };
+	  }
+	| { id?: string; type: "response"; command: "get_theme"; success: true; data: RpcThemeColors }
+	| { id?: string; type: "response"; command: "set_theme"; success: true }
 
 	// Messages
 	| { id?: string; type: "response"; command: "get_messages"; success: true; data: { messages: AgentMessage[] } }
@@ -284,7 +347,36 @@ export type RpcExtensionUIRequest =
 			widgetPlacement?: "aboveEditor" | "belowEditor";
 	  }
 	| { type: "extension_ui_request"; id: string; method: "setTitle"; title: string }
-	| { type: "extension_ui_request"; id: string; method: "set_editor_text"; text: string };
+	| { type: "extension_ui_request"; id: string; method: "set_editor_text"; text: string }
+	| { type: "extension_ui_request"; id: string; method: "setWorkingMessage"; message: string | undefined }
+	| { type: "extension_ui_request"; id: string; method: "setWorkingVisible"; visible: boolean }
+	| { type: "extension_ui_request"; id: string; method: "setHiddenThinkingLabel"; label: string | undefined }
+	| { type: "extension_ui_request"; id: string; method: "setToolsExpanded"; expanded: boolean }
+	| {
+			type: "extension_ui_request";
+			id: string;
+			method: "setWorkingIndicator";
+			/** Animation frames; an empty array hides the indicator; absent restores the default. */
+			frames: string[] | undefined;
+			intervalMs: number | undefined;
+	  }
+	/** A custom editor (an `editor` surface) submitted text; the client submits it as it submits its own editor's. */
+	| { type: "extension_ui_request"; id: string; method: "editorSubmit"; text: string }
+	| {
+			type: "extension_ui_request";
+			/** The surface's id; every frame of one surface carries the same id. */
+			id: string;
+			method: "surface";
+			kind: RpcSurfaceKind;
+			/** The widget key, for `widget` surfaces. */
+			key?: string;
+			placement?: "aboveEditor" | "belowEditor";
+			/** The rendered lines with ANSI styling, or undefined once the surface closed. */
+			lines: string[] | undefined;
+	  };
+
+/** Where an extension component shows: a `custom()` dialog, the footer, the header, a widget, or the editor. */
+export type RpcSurfaceKind = "custom" | "footer" | "header" | "widget" | "editor";
 
 // ============================================================================
 // Extension UI Commands (stdin)
@@ -295,6 +387,13 @@ export type RpcExtensionUIResponse =
 	| { type: "extension_ui_response"; id: string; value: string }
 	| { type: "extension_ui_response"; id: string; confirmed: boolean }
 	| { type: "extension_ui_response"; id: string; cancelled: true };
+
+/** Client input for extension surfaces (stdin). */
+export type RpcSurfaceInput =
+	/** Key input for surface `id`, encoded as a terminal sends it (for example `\r`, `\x1b`, `\x1b[A`). */
+	| { type: "extension_ui_surface_input"; id: string; data: string }
+	/** The client's size in cells; surfaces render at this width. */
+	| { type: "extension_ui_surface_size"; columns: number; rows: number };
 
 // ============================================================================
 // Helper type for extracting command types

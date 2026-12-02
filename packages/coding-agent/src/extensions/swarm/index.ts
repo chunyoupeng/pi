@@ -268,7 +268,7 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 
 		const openBoard = async (ctx: ExtensionContext): Promise<void> => {
 			useCtx(ctx);
-			if (ctx.mode !== "tui" || !ctx.hasUI) {
+			if (!ctx.hasUI || !ctx.ui.supportsComponents()) {
 				const snap = manager.getSnapshot();
 				const text = snap ? formatSwarmStatus(snap) : "No active swarm.";
 				if (ctx.mode === "print") {

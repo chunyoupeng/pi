@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed focus reporting staying on in the terminal when the process exits without `stop()`: `ProcessTerminal.restoreOnExit()` now turns it off, as `stop()` does
+
+### Added
+
+- Exported `TuiBase`, the base class of `TuiMainScreen` and `TuiAltScreen`, for TUIs that render somewhere other than a terminal screen (RPC mode renders extension components to lines for its client)
+
 ## [1.7.0] - 2026-11-27
 
 ### Added

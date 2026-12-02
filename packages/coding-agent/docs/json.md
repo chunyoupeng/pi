@@ -193,6 +193,8 @@ RPC also adds `extension_error` when an extension handler throws:
 {"type":"extension_error","extensionPath":"/path/to/extension.ts","event":"tool_call","error":"Error message"}
 ```
 
+An extension that switches the theme with `ctx.ui.setTheme()` emits `{"type":"theme_changed"}`; see [`get_theme`](rpc-commands.md#get_theme).
+
 Extension UI records are a separate RPC subprotocol, not `AgentSessionEvent` values. See [RPC Extension UI](rpc-extension-ui.md).
 
 ## TypeScript types

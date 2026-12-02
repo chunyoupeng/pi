@@ -176,6 +176,7 @@ Response:
     "sessionFile": "/path/to/session.jsonl",
     "sessionId": "abc123",
     "sessionName": "my-feature-work",
+    "cwd": "/path/to/project",
     "autoCompactionEnabled": true,
     "messageCount": 5,
     "pendingMessageCount": 0
@@ -183,7 +184,7 @@ Response:
 }
 ```
 
-The `model` field is a full [Model](#model-object) object, or omitted when no model is selected. The `sessionName` field is the display name set via `set_session_name`, or omitted if not set.
+The `model` field is a full [Model](#model-object) object, or omitted when no model is selected. The `sessionName` field is the display name set via `set_session_name`, or omitted if not set. The `cwd` field is the session's working directory; it changes when an extension switches the workspace (for example `switch_workspace` or a `cd` in `bash`).
 
 ### get_messages
 
@@ -589,6 +590,62 @@ Response:
 }
 ```
 
+### list_sessions
+
+List stored sessions, newest first, from the same sources as the interactive `/resume` selector. `scope` is `"cwd"` for sessions of the current working directory or `"all"` for every directory.
+
+```json
+{"type": "list_sessions", "scope": "cwd"}
+```
+
+Response:
+```json
+{
+  "type": "response",
+  "command": "list_sessions",
+  "success": true,
+  "data": {
+    "sessions": [
+      {
+        "path": "/home/user/.pi/agent/sessions/--project--/2024-12-03T14-00-00-000Z_abc123.jsonl",
+        "id": "abc123",
+        "cwd": "/path/to/project",
+        "name": "my-feature-work",
+        "created": "2024-12-03T14:00:00.000Z",
+        "modified": "2024-12-03T14:35:00.000Z",
+        "messageCount": 12,
+        "firstMessage": "Refactor the auth module"
+      }
+    ]
+  }
+}
+```
+
+`name` and `parentSessionPath` are omitted when not set. Pass a session's `path` to `switch_session` to open it.
+
+### navigate_tree
+
+Move the active branch to another entry of the session tree, as the interactive `/tree` selector does. A running response is aborted first. With `summarize: true`, Pi summarizes the branch left behind into a `branch_summary` entry before moving; `customInstructions` steers that summary. Can be canceled by a `session_before_tree` extension event handler.
+
+```json
+{"type": "navigate_tree", "entryId": "a1b2c3d4", "summarize": true}
+```
+
+Response:
+```json
+{"type": "response", "command": "navigate_tree", "success": true, "data": {"editorText": "Refactor the auth module", "cancelled": false}}
+```
+
+`editorText` is set when the target is a user message: the leaf moves to its parent and the message text is returned for editing. `aborted` is `true` when `abort_branch_summary` stopped the summary; the leaf did not move. Fetch the new branch with `get_entries`.
+
+### abort_branch_summary
+
+Abort the branch summary of a running `navigate_tree`.
+
+```json
+{"type": "abort_branch_summary"}
+```
+
 ### switch_session
 
 Load a different session file. Can be canceled by a `session_before_switch` extension event handler.
@@ -782,6 +839,44 @@ Response:
 ```
 
 The current session name is available via `get_state` in the `sessionName` field. To set the initial name when starting RPC mode, pass `--name <name>` or `-n <name>` to the `pi --mode rpc` process.
+
+## Themes
+
+### get_themes
+
+List the available themes and the `theme` setting.
+
+```json
+{"type": "get_themes"}
+```
+
+Response:
+```json
+{"type": "response", "command": "get_themes", "success": true, "data": {"setting": "dark", "themes": [{"name": "dark"}, {"name": "light"}, {"name": "my-theme", "path": "/home/user/.pi/agent/themes/my-theme.json"}]}}
+```
+
+### get_theme
+
+Resolve the theme for a client with the given `appearance` and return its colors as CSS values, by theme token (`accent`, `success`, `toolTitle`, `userMessageBg`, …). A `light/dark` setting picks by `appearance`. For the `system` theme, which follows a terminal's own palette, only `setting` and `name` are returned.
+
+```json
+{"type": "get_theme", "appearance": "dark"}
+```
+
+Response:
+```json
+{"type": "response", "command": "get_theme", "success": true, "data": {"setting": "dark", "name": "dark", "appearance": "dark", "colors": {"accent": "#8abeb7", "...": "..."}, "exportColors": {"pageBg": "#18181e"}}}
+```
+
+### set_theme
+
+Switch to and save a theme setting, as the interactive theme selector does.
+
+```json
+{"type": "set_theme", "setting": "light"}
+```
+
+An extension calling `ctx.ui.setTheme()` emits `{"type": "theme_changed"}`; read the new colors with `get_theme`.
 
 ## Discoverable commands
 

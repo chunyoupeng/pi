@@ -6,6 +6,9 @@
 
 - A local `bash` or `powershell` command that changes files in the git work tree shows each changed file with an `Added N lines, removed M lines` summary and its diff under the command, found by comparing `git status` and file contents before and after the command; the first 10 diff lines show until the group is expanded, and the command stays listed in its activity group
 - The working status shows how long the last thinking run took ("thought for 3s") for 2 seconds after it ends; a tool call, tool execution, or remote tool row clears it at once
+- RPC mode renders extension components for clients that opt in by sending `extension_ui_surface_size`: `custom()`, component widgets, `setFooter()`, `setHeader()` and custom editors from `setEditorComponent()` run in a headless TUI and reach the client as `surface` frames of styled lines, with key input sent back as `extension_ui_surface_input`. `ctx.ui.supportsComponents()` says whether components show; `/btw`, `/swarm`, `/llama` and the MCP manager use it instead of checking for interactive mode. See [RPC Extension UI](docs/rpc-extension-ui.md#surfaces)
+- RPC mode forwards `setWorkingMessage()`, `setWorkingVisible()`, `setWorkingIndicator()`, `setHiddenThinkingLabel()` and `setToolsExpanded()` to the client, supports `ctx.ui.setTheme()`, `getTheme()` and `getAllThemes()`, and adds `get_themes`, `get_theme` (a theme's colors as CSS values) and `set_theme`
+- RPC mode adds `list_sessions` (stored sessions of the working directory or of every directory, as `/resume` lists them), `navigate_tree` and `abort_branch_summary` (move within the session tree with an optional branch summary, as `/tree` does), and reports the session's working directory as `cwd` in `get_state`
 - A `cd` in a `bash` command now carries over to the session's working directory, the way an interactive shell keeps its directory, when `workspaceSwitchPolicy` allows the switch without confirmation; otherwise the result says the shell cwd was reset
 
 ### Changed
@@ -18,6 +21,7 @@
 
 ### Fixed
 
+- Fixed activity groups replayed from a session with `collapseToolOutput` off showing their first call and its output, with a blinking bullet, instead of their newest call
 - Fixed WSL detection in terminals that start the shell without the WSL environment variables (for example from a systemd user service): the Windows keybinding defaults (`alt+v` image paste, `ctrl+q` follow-up) and the footer's branch polling for repos under `/mnt/<drive>` now apply there too, because all WSL checks share one detection that falls back to `/proc/version`.
 - Fixed HTML export dropping the `$` from the session cost and altering the embedded highlight.js, because `$$` and `$&` in inserted files were expanded as replacement patterns ([#12608](https://github.com/earendil-works/pi/issues/12608), [#12609](https://github.com/earendil-works/pi/pull/12609) by [@acmerfight](https://github.com/acmerfight))
 

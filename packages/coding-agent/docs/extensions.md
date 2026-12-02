@@ -1170,7 +1170,7 @@ UI methods for user interaction. See [Custom UI](#custom-ui) for full details.
 
 ### ctx.mode
 
-Current run mode: `"tui"`, `"rpc"`, `"json"`, or `"print"`. Use `ctx.mode === "tui"` to guard terminal-only features such as `custom()`, component factories, terminal input, and direct TUI rendering.
+Current run mode: `"tui"`, `"rpc"`, `"json"`, or `"print"`. Use `ctx.ui.supportsComponents()` to guard `custom()` and component factories (they also show in RPC clients that render [surfaces](rpc-extension-ui.md#surfaces)), and `ctx.mode === "tui"` for terminal input and direct TUI rendering.
 
 ### ctx.hasUI
 
@@ -2984,6 +2984,9 @@ ctx.ui.addAutocompleteProvider((current) => ({
   },
 }));
 
+// Whether custom(), component widgets, setFooter() and setHeader() show anything in this mode
+if (ctx.ui.supportsComponents()) await ctx.ui.custom((tui, theme, keybindings, done) => new MyDialog(done));
+
 // Tool output expansion
 const wasExpanded = ctx.ui.getToolsExpanded();
 ctx.ui.setToolsExpanded(true);
@@ -3276,7 +3279,7 @@ const highlighted = highlightCode(code, lang);
 | JSON (`--mode json`) | `"json"` | `false` | Event stream to stdout; UI methods are no-ops |
 | Print (`-p`) | `"print"` | `false` | Extensions run but can't prompt |
 
-Use `ctx.mode === "tui"` before TUI-specific features (`custom()`, component factories, terminal input). Use `ctx.hasUI` before dialog and notification methods that work in both TUI and RPC modes.
+Use `ctx.ui.supportsComponents()` before `custom()` and component factories, `ctx.mode === "tui"` before terminal input, and `ctx.hasUI` before dialog and notification methods that work in both TUI and RPC modes.
 
 <a id="use-examples-as-the-implementation-reference"></a>
 

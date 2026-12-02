@@ -1,9 +1,10 @@
-import { type AutocompleteProvider, CombinedAutocompleteProvider } from "@earendil-works/pi-tui";
+import { type AutocompleteProvider, CombinedAutocompleteProvider, setKeybindings } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import { type Component, Container, type Focusable, type OverlayHandle, type TUI } from "../../tui/src/tui.ts";
 import { TuiMainScreen } from "../../tui/src/tui-main-screen.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AutocompleteProviderFactory } from "../src/core/extensions/types.ts";
+import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { QuietStartup } from "../src/core/settings-manager.ts";
 import type { SourceInfo } from "../src/core/source-info.ts";
 import type { AuthSelectorProvider } from "../src/modes/interactive/components/oauth-selector.ts";
@@ -284,6 +285,8 @@ describe("InteractiveMode pending user bash output", () => {
 describe("InteractiveMode rebuilt user bash output", () => {
 	beforeAll(() => {
 		initTheme("dark");
+		// The collapsed hint names the expand key, so it needs keybindings.
+		setKeybindings(new KeybindingsManager());
 	});
 
 	test.each([true, false])("follows ctrl+o state %s when rebuilt from the session", (expanded) => {

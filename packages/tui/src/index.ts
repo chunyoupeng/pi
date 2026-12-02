@@ -180,6 +180,7 @@ export {
 	renderFakeCursor,
 	type SizeValue,
 	type TUI,
+	TuiBase,
 	type TuiInputListener,
 	type TuiInputListenerResult,
 	type TuiMode,

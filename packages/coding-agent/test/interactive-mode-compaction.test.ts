@@ -214,6 +214,8 @@ describe("InteractiveMode compaction events", () => {
 			workingVisible: true,
 			showWorkingStatusIndicator: vi.fn(),
 			clearStatusIndicator: vi.fn(),
+			resetThinkingStatus: vi.fn(),
+			startRequestInputPhase: vi.fn(),
 			settingsManager: { getShowTerminalProgress: () => true },
 			ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
 		};

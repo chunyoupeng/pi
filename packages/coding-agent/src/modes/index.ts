@@ -13,4 +13,9 @@ export type {
 	RpcExtensionUIResponse,
 	RpcResponse,
 	RpcSessionState,
+	RpcSessionSummary,
+	RpcSlashCommand,
+	RpcSurfaceInput,
+	RpcSurfaceKind,
+	RpcThemeColors,
 } from "./rpc/rpc-types.ts";

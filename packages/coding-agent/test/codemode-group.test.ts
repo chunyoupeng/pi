@@ -92,6 +92,11 @@ type FakeInteractiveContext = {
 	getRegisteredToolDefinition(toolName: string): ToolRenderers | undefined;
 	getMarkdownThemeWithSettings(): MarkdownTheme;
 	getMarkdownTransformers(): readonly [];
+	resetThinkingStatus(): void;
+	applyThinkingTransition(event: unknown): void;
+	endThinkingRun(): boolean;
+	startRequestInputPhase(): void;
+	isFirstOutputTokenEvent(event: unknown): boolean;
 	addMessageToChat(message: AgentMessage): void;
 	renderSessionItems: (items: AgentMessage[]) => void;
 	hasVisibleAssistantText: (message: AssistantMessage) => boolean;
@@ -159,6 +164,11 @@ function createFakeInteractiveContext(options?: {
 		},
 		getMarkdownThemeWithSettings: proto.getMarkdownThemeWithSettings,
 		getMarkdownTransformers: () => [],
+		resetThinkingStatus: vi.fn(),
+		applyThinkingTransition: vi.fn(),
+		endThinkingRun: () => false,
+		startRequestInputPhase: vi.fn(),
+		isFirstOutputTokenEvent: () => false,
 		addMessageToChat(message: AgentMessage) {
 			if (message.role === "assistant") {
 				const component = new AssistantMessageComponent(message, this.hideThinkingBlock);

@@ -13,7 +13,7 @@ import type { CompactionResult } from "../../core/compaction/index.ts";
 import type { SessionEntry, SessionTreeNode } from "../../core/session-manager.ts";
 import type { JsonAgentSessionEvent } from "../json-event.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
-import type { RpcCommand, RpcResponse, RpcSessionState, RpcSlashCommand } from "./rpc-types.ts";
+import type { RpcCommand, RpcResponse, RpcSessionState, RpcSessionSummary, RpcSlashCommand } from "./rpc-types.ts";
 
 // ============================================================================
 // Types
@@ -376,6 +376,33 @@ export class RpcClient {
 	async exportHtml(outputPath?: string): Promise<{ path: string }> {
 		const response = await this.send({ type: "export_html", outputPath });
 		return this.getData(response);
+	}
+
+	/**
+	 * List stored sessions of the current working directory (`cwd`) or of every directory (`all`).
+	 */
+	async listSessions(scope: "cwd" | "all"): Promise<RpcSessionSummary[]> {
+		const response = await this.send({ type: "list_sessions", scope });
+		return this.getData<{ sessions: RpcSessionSummary[] }>(response).sessions;
+	}
+
+	/**
+	 * Move the session's leaf to `entryId`, optionally summarizing the branch left behind.
+	 * @returns `editorText` (the text of a chosen user message), `cancelled`, and `aborted` when the summary was aborted
+	 */
+	async navigateTree(
+		entryId: string,
+		options: { summarize?: boolean; customInstructions?: string } = {},
+	): Promise<{ editorText?: string; cancelled: boolean; aborted?: boolean }> {
+		const response = await this.send({ type: "navigate_tree", entryId, ...options });
+		return this.getData(response);
+	}
+
+	/**
+	 * Abort a running branch summary started by `navigateTree` with `summarize`.
+	 */
+	async abortBranchSummary(): Promise<void> {
+		await this.send({ type: "abort_branch_summary" });
 	}
 
 	/**

@@ -236,6 +236,17 @@ export class ReadGroupComponent extends Container {
 		this.syncBlink();
 	}
 
+	/**
+	 * Moves the rolling slot to the newest call. Replayed history ends here at once: the dwell that keeps a live
+	 * burst readable does not apply to calls that finished before the session was loaded.
+	 */
+	showLatestCall(): void {
+		this.shownIndex = Math.max(0, this.entries.length - 1);
+		this.shownSince = Date.now();
+		this.updateDisplay();
+		this.syncBlink();
+	}
+
 	setOutputPad(outputPad: number): void {
 		this.outputPad = outputPad;
 		this.updateDisplay();

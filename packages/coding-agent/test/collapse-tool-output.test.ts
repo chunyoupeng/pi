@@ -402,7 +402,8 @@ describe("InteractiveMode auto-collapse tool output", () => {
 		expect(finalOutput).not.toContain("LIVE_READ_B_1");
 		ctx.setToolsExpanded(true);
 		const expandedOutput = renderComponent(ctx.chatContainer);
-		expect(expandedOutput).toContain("└─ src/a.ts");
+		// Expanded, the group lists every call on continuous branches.
+		expect(expandedOutput).toContain("├─ src/a.ts");
 		expect(expandedOutput).toContain("└─ src/b.ts");
 	});
 

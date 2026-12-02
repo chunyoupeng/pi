@@ -81,7 +81,7 @@ export default function btwExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("btw", {
 		description: "Ask a quick side question without adding it to the main conversation",
 		handler: async (args, ctx: ExtensionCommandContext) => {
-			if (ctx.mode !== "tui" || !ctx.hasUI) {
+			if (!ctx.hasUI || !ctx.ui.supportsComponents()) {
 				notifySafely(ctx, "/btw requires interactive TUI mode", "error");
 				return;
 			}

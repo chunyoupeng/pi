@@ -358,6 +358,7 @@ const noOpUIContext: ExtensionUIContext = {
 	getAllThemes: () => [],
 	getTheme: () => undefined,
 	setTheme: (_theme: string | Theme) => ({ success: false, error: "UI not available" }),
+	supportsComponents: () => false,
 	getToolsExpanded: () => false,
 	setToolsExpanded: () => {},
 };

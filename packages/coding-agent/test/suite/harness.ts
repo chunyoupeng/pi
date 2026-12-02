@@ -102,6 +102,7 @@ export function createTestUiContext(overrides: Partial<ExtensionUIContext> = {})
 		getAllThemes: () => [],
 		getTheme: () => undefined,
 		setTheme: () => ({ success: false, error: "Theme switching not available in tests" }),
+		supportsComponents: () => false,
 		getToolsExpanded: () => false,
 		setToolsExpanded: () => {},
 		...overrides,
