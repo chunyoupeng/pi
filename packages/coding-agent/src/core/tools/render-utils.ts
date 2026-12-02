@@ -100,7 +100,13 @@ const COLLAPSED_ARGS_CHARS = 100;
  * pairs on the title line, cut to {@link COLLAPSED_ARGS_CHARS}. Expanded, each is a `key: value`
  * line below the title, with strings shown raw and continuation lines indented.
  */
-export function formatToolCallWithArgs(title: string, args: unknown, theme: Theme, expanded: boolean): string {
+export function formatToolCallWithArgs(
+	title: string,
+	args: unknown,
+	theme: Theme,
+	expanded: boolean,
+	hovered = false,
+): string {
 	const header = theme.fg("toolTitle", theme.bold(title));
 	if (args == null) return header;
 	const entries =
@@ -117,7 +123,7 @@ export function formatToolCallWithArgs(title: string, args: unknown, theme: Them
 	}
 	const pairs = entries.map(([key, value]) => `${key}=${JSON.stringify(value) ?? String(value)}`).join(" ");
 	const preview = pairs.length > COLLAPSED_ARGS_CHARS ? `${pairs.slice(0, COLLAPSED_ARGS_CHARS - 3)}...` : pairs;
-	return `${header} ${theme.fg("muted", preview)}`;
+	return `${header} ${theme.fg(hovered ? "text" : "muted", preview)}`;
 }
 
 /** Duration as `4.2s` below a minute, then `1m 30s` and `2h 3m 4s`. */

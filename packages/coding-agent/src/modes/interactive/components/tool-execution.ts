@@ -216,7 +216,11 @@ export class ToolExecutionComponent extends Container implements ToolCallHandle 
 	}
 
 	private createCallFallback(): Component {
-		return new Text(formatToolCallWithArgs(this.toolName, this.args, theme, this.expanded), 0, 0);
+		return new Text(
+			formatToolCallWithArgs(this.toolName, this.args, theme, this.expanded, this.hovered && !this.expanded),
+			0,
+			0,
+		);
 	}
 
 	private createResultFallback(): Component | undefined {
@@ -547,7 +551,7 @@ export class ToolExecutionComponent extends Container implements ToolCallHandle 
 
 	private formatToolExecution(): string {
 		if (this.isPreviewHidden()) {
-			return formatToolCallWithArgs(this.toolName, this.args, theme, false);
+			return formatToolCallWithArgs(this.toolName, this.args, theme, false, this.hovered);
 		}
 		let text = theme.fg("toolTitle", theme.bold(this.toolName));
 		const content = JSON.stringify(this.args, null, 2);

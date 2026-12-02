@@ -82,14 +82,21 @@ function formatEntryBadges(entry: MemoryEntry, theme: Theme): string {
 	return badges;
 }
 
-export function renderToolCall(args: Record<string, unknown>, theme: Theme): Text {
-	let text = theme.fg("toolTitle", theme.bold("memory ")) + theme.fg("muted", String(args.action ?? ""));
+export function renderToolCall(
+	args: Record<string, unknown>,
+	theme: Theme,
+	context?: Pick<ToolRenderContext, "hovered" | "expanded">,
+): Text {
+	const hovered = Boolean(context?.hovered && !context.expanded);
+	const mutedColor = hovered ? "text" : "muted";
+	const dimColor = hovered ? "muted" : "dim";
+	let text = theme.fg("toolTitle", theme.bold("memory ")) + theme.fg(mutedColor, String(args.action ?? ""));
 	if (args.scope === "global") text += ` ${theme.fg("warning", "[global]")}`;
-	else if (args.scope === "project" || args.scope === "all") text += ` ${theme.fg("dim", `[${args.scope}]`)}`;
-	if (args.title) text += ` ${theme.fg("dim", `"${args.title}"`)}`;
+	else if (args.scope === "project" || args.scope === "all") text += ` ${theme.fg(dimColor, `[${args.scope}]`)}`;
+	if (args.title) text += ` ${theme.fg(dimColor, `"${args.title}"`)}`;
 	if (args.id) text += ` ${theme.fg("accent", String(args.id))}`;
-	if (args.category) text += ` ${theme.fg("dim", `(${args.category})`)}`;
-	if (args.query) text += ` ${theme.fg("dim", `query="${args.query}"`)}`;
+	if (args.category) text += ` ${theme.fg(dimColor, `(${args.category})`)}`;
+	if (args.query) text += ` ${theme.fg(dimColor, `query="${args.query}"`)}`;
 	return new Text(text, 0, 0);
 }
 
