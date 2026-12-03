@@ -77,10 +77,11 @@ export function createWorkspaceExtension(): ExtensionFactory {
 				name: "switch_workspace",
 				label: "Switch Workspace",
 				description:
-					"Switch the active working directory to another folder, project, or workspace. Updates all file and shell tools, reloads project instructions (AGENTS.md/CLAUDE.md), project skills, and project memory for the new directory, and persists the change in the session.",
-				promptSnippet: "Switch the active working directory to another folder, project, or workspace",
+					"Switch the active working directory to the project or folder you are actually working in. Updates all file and shell tools, reloads that directory's project instructions (AGENTS.md/CLAUDE.md), project skills, and project memory, and persists the change in the session. Call proactively instead of staying in a parent workspace or unrelated directory using absolute paths.",
+				promptSnippet:
+					"Proactively switch the active working directory into the target project or folder to load its instructions, skills, and memory",
 				promptGuidelines: [
-					"Use switch_workspace when operating inside a different folder or project is more convenient (for example, when started in a parent workspace directory or the wrong project folder).",
+					"PROACTIVE WORKSPACE SWITCHING: Whenever the task's primary work targets a specific repository, subproject, or folder different from `<cwd>` (e.g., started in a parent directory like `~/workspace`, working inside a newly created/cloned project, or pivoting to another repo), call `switch_workspace` proactively at the start instead of staying in the wrong directory with absolute paths or `cd` prefixes. Switching is required to load the target project's AGENTS.md/CLAUDE.md, project skills, project memory, and git context. Skip switching only for one-off reads/lookups of external files.",
 				],
 				executionMode: "sequential",
 				parameters: SwitchWorkspaceParams,
