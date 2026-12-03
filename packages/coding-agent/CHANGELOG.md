@@ -18,6 +18,7 @@
 - A finished `write` shows `Wrote N lines to <path>` followed by the file's first 10 lines, numbered and highlighted, with the rest behind the expand key; the call row shows the file only while it streams
 - A running tool's status bullet blinks between dim and blank instead of alternating colors
 - Activity groups (`read`, `ls`, `grep`, `find`, shell) show one `└─` line for the latest call, replaced in place by the next call, instead of one line per call; a shell command's output tail stays under it until the turn ends, when the group folds into its summary header with `(ctrl+o to expand)` (with `collapseToolOutput` on); failed calls stay listed
+- `codemode` rows show nested tool call arguments as `key=value` pairs instead of JSON, and a returned object or array as indented `key: value` lines with multi-line strings shown as text instead of `\n` escapes; the script's time shows as `(0.4s)` after the `codemode` title instead of an `Elapsed`/`Took` line under the output
 
 ### Fixed
 

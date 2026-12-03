@@ -1,15 +1,23 @@
 /**
  * Presentation for the codemode tool.
  *
- * The call shows the script; the result lists the nested tool calls with their status as they
- * run and the cost of its model calls, followed by the script output without the "Script completed"
- * header, and the time the script has been running (`Elapsed`) or took (`Took`), like bash rows.
+ * The call shows the script, with the time it has been running or took after the title, like the
+ * `(0.4s)` of shell lines in activity groups; the result lists the nested tool calls with their
+ * status as they run and the cost of its model calls, followed by the script output without the
+ * "Script completed" header (a returned object as `key: value` lines).
  * Nested calls are not separate tool rows because they never reach the model as tool calls.
  */
 
 import { Container, Spacer, Text } from "@earendil-works/pi-tui";
 import type { ToolDefinition } from "../../core/extensions/types.ts";
-import { getTextOutput, replaceTabs, startToolTimer, str, toolTimerText } from "../../core/tools/render-utils.ts";
+import {
+	formatToolDuration,
+	getTextOutput,
+	replaceTabs,
+	startToolTimer,
+	str,
+	toolTimerMs,
+} from "../../core/tools/render-utils.ts";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
 import { CodeHighlighter, type Theme } from "../../modes/interactive/theme/theme.ts";
@@ -34,7 +42,7 @@ function expandHint(theme: Theme, hidden: number, noun: string, hovered = false)
 
 function formatDuration(ms: number | undefined): string {
 	if (ms === undefined) return "";
-	return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+	return ms < 1000 ? `${Math.round(ms)}ms` : formatToolDuration(ms);
 }
 
 /** Cents for larger amounts, two significant digits for the fractions of a cent classifier calls cost. */
@@ -55,11 +63,28 @@ function statusIcon(call: CodemodeNestedCall, theme: Theme): string {
 	}
 }
 
+/**
+ * Arguments as `key=value` pairs, like other tool call headers (`formatToolCallWithArgs`). JSON cut by
+ * the execution's preview limit does not parse and stays as is.
+ */
+function formatArgs(args: string): string {
+	if (!args.startsWith("{")) return args;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(args);
+	} catch {
+		return args;
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return args;
+	return Object.entries(parsed)
+		.map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+		.join(" ");
+}
+
 function formatCall(call: CodemodeNestedCall, theme: Theme, expanded: boolean): string {
+	const full = formatArgs(call.args);
 	const args =
-		!expanded && call.args.length > COLLAPSED_ARGS_CHARS
-			? `${call.args.slice(0, COLLAPSED_ARGS_CHARS - 3)}...`
-			: call.args;
+		!expanded && full.length > COLLAPSED_ARGS_CHARS ? `${full.slice(0, COLLAPSED_ARGS_CHARS - 3)}...` : full;
 	const duration = formatDuration(call.durationMs);
 	let line = `${statusIcon(call, theme)} ${theme.fg("toolTitle", call.name)}`;
 	if (args) line += ` ${theme.fg("muted", args)}`;
@@ -67,6 +92,42 @@ function formatCall(call: CodemodeNestedCall, theme: Theme, expanded: boolean): 
 	if (call.cost) line += ` ${theme.fg("dim", formatCost(call.cost))}`;
 	if (expanded && call.error) line += `\n    ${theme.fg("error", call.error.split("\n").join("\n    "))}`;
 	return line;
+}
+
+/**
+ * A returned object or array as `key: value` lines with strings raw and nested values indented, like
+ * expanded tool arguments, so multi-line strings read as text instead of `\n` escapes. Other output,
+ * and JSON cut by truncation, stays as is. Only the display changes; the model gets the JSON.
+ */
+function outlineJson(text: string): string {
+	if (!text.startsWith("{") && !text.startsWith("[")) return text;
+	let value: unknown;
+	try {
+		value = JSON.parse(text);
+	} catch {
+		return text;
+	}
+	if (typeof value !== "object" || value === null) return text;
+	const lines = outlineLines(value, "");
+	return lines.length > 0 ? lines.join("\n") : text;
+}
+
+function outlineLines(value: object, indent: string): string[] {
+	const entries: [string, unknown][] = Array.isArray(value)
+		? value.map((item) => ["-", item])
+		: Object.entries(value).map(([key, item]) => [`${key}:`, item]);
+	const inner = `${indent}  `;
+	const lines: string[] = [];
+	for (const [label, item] of entries) {
+		if (typeof item === "object" && item !== null && Object.keys(item).length > 0) {
+			lines.push(`${indent}${label}`, ...outlineLines(item, inner));
+		} else if (typeof item === "string" && item.includes("\n")) {
+			lines.push(`${indent}${label}`, ...item.split("\n").map((line) => (line ? `${inner}${line}` : "")));
+		} else {
+			lines.push(`${indent}${label} ${typeof item === "string" && item !== "" ? item : JSON.stringify(item)}`);
+		}
+	}
+	return lines;
 }
 
 export const codemodeRenderers: Pick<
@@ -77,7 +138,13 @@ export const codemodeRenderers: Pick<
 		startToolTimer(context);
 		// The code includes the `// @options:` line, so options show as part of the script.
 		const code = str((args as { code?: unknown } | undefined)?.code);
-		const title = theme.fg("toolTitle", theme.bold("codemode"));
+		// A running script shows its time from the first second on; the blinking bullet covers the rest.
+		const ms = toolTimerMs(context, context.isPartial);
+		const time =
+			ms === undefined || (context.isPartial && ms < 1000)
+				? ""
+				: ` ${theme.fg(context.hovered ? "muted" : "dim", `(${formatDuration(ms)})`)}`;
+		const title = `${theme.fg("toolTitle", theme.bold("codemode"))}${time}`;
 		const component = (context.lastComponent as Container | undefined) ?? new Container();
 		component.clear();
 		if (code === null) {
@@ -105,7 +172,6 @@ export const codemodeRenderers: Pick<
 		return component;
 	},
 	renderResult(result, options, theme, context) {
-		const timerText = toolTimerText(context, options.isPartial);
 		const component = (context.lastComponent as Container | undefined) ?? new Container();
 		component.clear();
 		const calls = result.details?.calls ?? [];
@@ -132,9 +198,18 @@ export const codemodeRenderers: Pick<
 		// has no header.
 		const [first, ...rest] = result.content;
 		const hasHeader = first?.type === "text" && SCRIPT_HEADER.test(first.text);
+		// Outline before getTextOutput, which sanitizes the control characters JSON.parse unescapes.
 		const output = options.isPartial
 			? ""
-			: getTextOutput({ ...result, content: hasHeader ? rest : result.content }, context.showImages).trim();
+			: getTextOutput(
+					{
+						...result,
+						content: (hasHeader ? rest : result.content).map((item) =>
+							item.type === "text" ? { ...item, text: outlineJson(item.text) } : item,
+						),
+					},
+					context.showImages,
+				).trim();
 		if (output) {
 			const color = context.isError ? "error" : "toolOutput";
 			const styled = replaceTabs(output)
@@ -158,10 +233,6 @@ export const codemodeRenderers: Pick<
 				const fullOutputPath = result.details?.fullOutputPath;
 				if (fullOutputPath) component.addChild(new Text(theme.fg("muted", `Full output: ${fullOutputPath}`), 0, 0));
 			}
-		}
-		if (timerText) {
-			component.addChild(new Spacer(1));
-			component.addChild(new Text(theme.fg("muted", timerText), 0, 0));
 		}
 		return component;
 	},

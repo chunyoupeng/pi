@@ -58,7 +58,40 @@ describe("codemode renderer", () => {
 			],
 			details: { calls: [{ id: "call/1", name: "read", args: '{"path":"a"}', status: "ok", durationMs: 5 }] },
 		});
-		expect(text).toBe('✓ read {"path":"a"} 5ms\n\nhello');
+		expect(text).toBe('✓ read path="a" 5ms\n\nhello');
+	});
+
+	it("keeps nested call arguments that the preview limit cut as JSON", () => {
+		const text = render({
+			content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" }],
+			details: { calls: [{ id: "call/1", name: "write", args: '{"path":"a","content":"xy...', status: "ok" }] },
+		});
+		expect(text).toBe('✓ write {"path":"a","content":"xy...');
+	});
+
+	it("shows a returned object as key: value lines with multi-line strings as text", () => {
+		const value = { memo: "Title: a\n\n- b", ok: true, list: ["x", { n: 1 }], empty: "" };
+		const text = render({
+			content: [
+				{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" },
+				{ type: "text", text: JSON.stringify(value) },
+			],
+			details: { calls: [] },
+		});
+		expect(text).toBe(
+			["memo:", "  Title: a", "", "  - b", "ok: true", "list:", "  - x", "  -", "    n: 1", 'empty: ""'].join("\n"),
+		);
+	});
+
+	it("keeps output that is not one JSON value as is", () => {
+		const text = render({
+			content: [
+				{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" },
+				{ type: "text", text: '{"cut":"by trunc' },
+			],
+			details: { calls: [] },
+		});
+		expect(text).toBe('{"cut":"by trunc');
 	});
 
 	it("shows the cost of model calls and their total", () => {
@@ -115,7 +148,7 @@ describe("codemode renderer", () => {
 	});
 
 	// #10708
-	it("shows the elapsed time while the script runs and the total once it finished", () => {
+	it("shows the elapsed time after the title while the script runs and the total once it finished", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
 		const tui = { requestRender: () => {} } as unknown as TUI;
@@ -123,11 +156,15 @@ describe("codemode renderer", () => {
 		const text = () => stripVTControlCharacters(component.render(120).join("\n"));
 		component.markExecutionStarted();
 		component.updateResult({ content: [], details: { calls: [] }, isError: false }, true);
+		expect(text()).toMatch(/codemode\s*$/m);
 		vi.advanceTimersByTime(3_000);
-		expect(text()).toContain("Elapsed 3.0s");
+		expect(text()).toMatch(/codemode \(3\.0s\)/);
 
 		component.updateResult({ content: [], details: { calls: [] }, isError: false, durationMs: 5_100 }, false);
-		expect(text()).toContain("Took 5.1s");
-		expect(text()).not.toContain("Elapsed");
+		expect(text()).toMatch(/codemode \(5\.1s\)/);
+		expect(text()).not.toMatch(/Elapsed|Took/);
+
+		component.updateResult({ content: [], details: { calls: [] }, isError: false, durationMs: 80 }, false);
+		expect(text()).toMatch(/codemode \(80ms\)/);
 	});
 });
