@@ -19,7 +19,7 @@ import { ChevronDownIcon, ChevronRightIcon } from "./icons.tsx";
 import { OutputText, outputText, type PathContext, StatusBullet } from "./tool-block.tsx";
 
 /** Minimum time each call stays in a collapsed group's rolling slot before the next call replaces it. */
-const ROLLING_DWELL_MS = 500;
+const ROLLING_DWELL_MS = 1000;
 const SHELL_PREVIEW_LINES = 4;
 const FILE_CHANGE_PREVIEW_LINES = 10;
 const SHELL_COMMAND_MAX_CHARS = 100;

@@ -465,8 +465,7 @@ export class Transcript {
 			// Like interactive mode: a script ends the open activity group but joins the open codemode group.
 			const activity = this.joinableItem("activity");
 			if (activity) {
-				activity.group.sealed = true;
-				activity.rev++;
+				this.sealActivityGroup(activity);
 			}
 			const codemode =
 				this.joinableItem("codemode") ??
@@ -498,7 +497,11 @@ export class Transcript {
 		const known = this.acpRows.get(data.rowId);
 		if (known) {
 			known.row.latest = withDuration(data, known.row.latest);
-			known.row.previewCollapsed = false;
+			known.row.previewCollapsed =
+				known.item.type === "activity" &&
+				known.item.group.previewCollapsed &&
+				isAcpFinished(known.row.latest) &&
+				isCollapsibleAcpKind(known.row.latest.toolCall.kind);
 			known.item.rev++;
 			this.turnItems.add(known.item);
 			return;
@@ -564,12 +567,22 @@ export class Transcript {
 		return undefined;
 	}
 
+	private sealActivityGroup(item: ActivityItem): void {
+		item.group.sealed = true;
+		if (this.collapseFinished) {
+			item.group.shownIndex = Math.max(0, item.group.rows.length - 1);
+			item.group.shownSince = Date.now();
+			this.foldPreview(item);
+		} else {
+			item.rev++;
+		}
+	}
+
 	private sealGroups(): void {
 		for (let i = this.items.length - 1; i >= 0; i--) {
 			const item = this.items[i]!;
 			if (item.type === "activity" && !item.group.sealed) {
-				item.group.sealed = true;
-				item.rev++;
+				this.sealActivityGroup(item);
 			} else if (item.type === "codemode" && !item.sealed) {
 				item.sealed = true;
 				item.rev++;

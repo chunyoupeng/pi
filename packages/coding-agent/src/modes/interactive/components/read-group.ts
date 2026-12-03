@@ -29,7 +29,7 @@ import type { ToolCallHandle, ToolExecutionOptions, ToolExecutionResult } from "
 /** Re-render interval while a call runs or steps through queued calls, matching tool-execution's blink cadence. */
 const RUNNING_REFRESH_INTERVAL_MS = 500;
 /** Minimum time each call stays in a collapsed group's rolling slot before the next call replaces it. */
-const ROLLING_DWELL_MS = 500;
+const ROLLING_DWELL_MS = 1000;
 const STATUS_BULLET = "⏺";
 const CALL_GUTTER_WIDTH = 2;
 const FILE_GUTTER_WIDTH = 5;
@@ -87,9 +87,10 @@ interface ReadGroupEntry {
  * Shows one summary header such as `Read 2 files, listed 1 directory, ran 3 shell commands` (with a blinking
  * dim status bullet while a call runs or steps through a burst) and a single `└─ <target>` line held for at
  * least `ROLLING_DWELL_MS` per call before the next call replaces it; a shell command also shows the tail of
- * its output. That line stays until previews collapse at turn end (`collapseToolOutput`), which folds the
- * group into its header. Failed calls and shell commands that changed files in the git work tree, with each
- * file's diff like an edit shows, stay listed. Toggling via `Ctrl+O` or mouse click expands the group with
+ * its output. That line stays until previews collapse when the group is sealed or at turn end
+ * (`collapseToolOutput`), which folds the group into its header. Failed calls and shell commands that changed
+ * files in the git work tree, with each file's diff like an edit shows, stay listed. Toggling via `Ctrl+O` or
+ * mouse click expands the group with
  * continuous `├─`/`└─` branches, listing every read file path without dumping file contents while showing full
  * results for non-read calls. Any assistant text between calls starts a new group, so a model that narrates
  * its steps gets one summary line per step.
@@ -288,7 +289,7 @@ export class ReadGroupComponent extends Container {
 	 * Picks the single call shown in a collapsed group's rolling slot, holding each call for at least
 	 * `ROLLING_DWELL_MS` so fast reads and shell commands remain readable as they step past. Once caught up to
 	 * the newest call, falls back to any still-running earlier parallel call; folds to `undefined` once every
-	 * call has finished and previews collapse at turn end.
+	 * call has finished and previews collapse (when sealed or at turn end).
 	 */
 	private currentEntry(now = Date.now()): ReadGroupEntry | undefined {
 		if (this.entries.length === 0) return undefined;

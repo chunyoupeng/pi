@@ -232,7 +232,7 @@ describe("ReadGroupComponent", () => {
 		setKeybindings(new KeybindingsManager());
 	});
 
-	it("renders Reading N files... with a blinking bullet and 500ms rolling dwell, then Read N files without body preview", () => {
+	it("renders Reading N files... with a blinking bullet and 1000ms rolling dwell, then Read N files without body preview", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
 		try {
@@ -251,7 +251,7 @@ describe("ReadGroupComponent", () => {
 			expect(firstFileLine).not.toContain(theme.getFgAnsi("accent"));
 			expect(firstFileLine).not.toContain(theme.getFgAnsi("warning"));
 
-			// The next call waits 500ms before replacing the previous one's line, and the bullet blinks off at 500ms.
+			// The bullet blinks off at 500ms, while the first call stays in the rolling slot for 1000ms.
 			const second = group.addCall("r2", { path: "src/b.ts" });
 			second.markExecutionStarted();
 			expect(renderComponent(group)).toContain("Reading 2 files...");
@@ -261,10 +261,15 @@ describe("ReadGroupComponent", () => {
 			vi.advanceTimersByTime(500);
 			const offLines = group.render(120);
 			expect(offLines.some((line) => stripAnsi(line).includes("⏺"))).toBe(false);
+			expect(renderComponent(group)).toContain("└─ src/a.ts:1-20");
+			expect(renderComponent(group)).not.toContain("src/b.ts");
+
+			vi.advanceTimersByTime(500);
+			const nextLines = group.render(120);
 			expect(renderComponent(group)).toContain("Reading 2 files...");
 			expect(renderComponent(group)).not.toContain("src/a.ts");
 			expect(renderComponent(group)).toContain("└─ src/b.ts");
-			expect(offLines.filter((line) => stripAnsi(line).includes("└─"))).toHaveLength(1);
+			expect(nextLines.filter((line) => stripAnsi(line).includes("└─"))).toHaveLength(1);
 
 			first.updateResult({ content: [{ type: "text", text: "FIRST_FILE_BODY" }], isError: false });
 			// Still in progress until second finishes
@@ -272,7 +277,7 @@ describe("ReadGroupComponent", () => {
 			expect(renderComponent(group)).not.toContain("FIRST_FILE_BODY");
 
 			second.updateResult({ content: [{ type: "text", text: "SECOND_FILE_BODY" }], isError: false });
-			vi.advanceTimersByTime(500);
+			vi.advanceTimersByTime(1000);
 			// While still open (unsealed), keeps blinking until the next non-groupable tool, text, or turn end.
 			const stillActiveLines = group.render(120);
 			expect(stillActiveLines.find((line) => stripAnsi(line).includes("Read 2 files"))).toContain(
@@ -332,9 +337,9 @@ describe("ReadGroupComponent", () => {
 				true,
 			);
 
-			// Step past the 4 earlier calls at 500ms each to reach the running shell command.
+			// Step past the 4 earlier calls at 1000ms each to reach the running shell command.
 			for (let step = 0; step < 4; step++) {
-				vi.advanceTimersByTime(500);
+				vi.advanceTimersByTime(1000);
 				group.render(120);
 			}
 
@@ -396,8 +401,8 @@ describe("ReadGroupComponent", () => {
 			expect(renderComponent(group)).toContain("└─ $ echo hi");
 			expect(renderComponent(group)).toContain("SHELL_OUT");
 
-			// A newer call replaces the line and its tail after the 500ms dwell.
-			vi.advanceTimersByTime(500);
+			// A newer call replaces the line and its tail after the 1000ms dwell.
+			vi.advanceTimersByTime(1000);
 			const failing = group.addCall("b2", { command: "false" }, "bash");
 			failing.updateResult({ content: [{ type: "text", text: "Operation aborted" }], isError: true });
 			expect(renderComponent(group)).toContain("Ran 2 shell commands");
@@ -430,7 +435,7 @@ describe("ReadGroupComponent", () => {
 
 			// Advance past r1 -> b1 -> b2, then fall back to still-running b1 while keeping failed b2 listed.
 			for (let step = 0; step < 3; step++) {
-				vi.advanceTimersByTime(500);
+				vi.advanceTimersByTime(1000);
 				group.render(120);
 			}
 
@@ -561,7 +566,7 @@ describe("ReadGroupComponent", () => {
 			ok.updateResult({ content: [{ type: "text", text: "ok content" }], isError: false });
 			bad.updateResult({ content: [{ type: "text", text: "ENOENT: no such file\nstack line" }], isError: true });
 
-			vi.advanceTimersByTime(500);
+			vi.advanceTimersByTime(1000);
 			group.seal();
 			const rendered = group.render(120);
 			expect(rendered.some((line) => stripAnsi(line).includes("⏺"))).toBe(false);
@@ -714,13 +719,16 @@ describe("InteractiveMode consecutive read grouping", () => {
 			isError: false,
 		});
 
-		// Turn 3: write (not an exploration tool) breaks continuity, then read d.ts restarts from 1
+		// Turn 3: write (not an exploration tool) breaks continuity and folds the sealed earlier group immediately.
 		await handleEvent.call(ctx, {
 			type: "tool_execution_start",
 			toolCallId: "w1",
 			toolName: "write",
 			args: { path: "src/out.ts", content: "hi" },
 		});
+		const firstGroupBeforeAgentEnd = ctx.chatContainer.children.find((c) => c instanceof ReadGroupComponent)!;
+		expect(renderComponent(firstGroupBeforeAgentEnd)).toContain("Read 3 files");
+		expect(renderComponent(firstGroupBeforeAgentEnd)).not.toContain("└─");
 		await handleEvent.call(ctx, {
 			type: "tool_execution_end",
 			toolCallId: "w1",
@@ -741,8 +749,11 @@ describe("InteractiveMode consecutive read grouping", () => {
 			result: { content: [{ type: "text", text: "D_BODY" }], details: undefined },
 			isError: false,
 		});
+		const secondGroupWhileOpen = ctx.chatContainer.children.filter((c) => c instanceof ReadGroupComponent)[1]!;
+		expect(renderComponent(secondGroupWhileOpen)).toContain("└─ src/d.ts");
 
-		// Turn 4: visible assistant text breaks continuity, then read e.ts restarts from 1
+		// Turn 4: visible assistant text breaks continuity and folds the sealed earlier group immediately,
+		// while keeping the new group after the text open until turn end.
 		const msg4 = createAssistantMessage([
 			{ type: "text", text: "Checking one more file." },
 			{ type: "toolCall", id: "r5", name: "read", arguments: { path: "src/e.ts" } },
@@ -750,6 +761,7 @@ describe("InteractiveMode consecutive read grouping", () => {
 		await handleEvent.call(ctx, { type: "message_start", message: msg4 });
 		await handleEvent.call(ctx, { type: "message_update", message: msg4 } as unknown as AgentSessionEvent);
 		await handleEvent.call(ctx, { type: "message_end", message: msg4 });
+		expect(renderComponent(secondGroupWhileOpen)).not.toContain("└─");
 		await handleEvent.call(ctx, {
 			type: "tool_execution_start",
 			toolCallId: "r5",
@@ -763,6 +775,8 @@ describe("InteractiveMode consecutive read grouping", () => {
 			result: { content: [{ type: "text", text: "E_BODY" }], details: undefined },
 			isError: false,
 		});
+		const thirdGroupWhileOpen = ctx.chatContainer.children.filter((c) => c instanceof ReadGroupComponent)[2]!;
+		expect(renderComponent(thirdGroupWhileOpen)).toContain("└─ src/e.ts");
 
 		await handleEvent.call(ctx, { type: "agent_end", messages: [], willRetry: false });
 

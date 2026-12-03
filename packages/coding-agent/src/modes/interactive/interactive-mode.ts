@@ -617,11 +617,19 @@ function findJoinableGroup<T extends ReadGroupComponent | CodemodeGroupComponent
 	return undefined;
 }
 
-function sealActiveToolGroups(chatContainer: Container): void {
-	for (let i = chatContainer.children.length - 1; i >= 0; i--) {
+function sealActiveToolGroups(
+	chatContainer: Container,
+	options?: { collapseReadGroups?: boolean; before?: Component },
+): void {
+	const beforeIndex = options?.before ? chatContainer.children.indexOf(options.before) : -1;
+	const startIndex = beforeIndex >= 0 ? beforeIndex - 1 : chatContainer.children.length - 1;
+	for (let i = startIndex; i >= 0; i--) {
 		const child = chatContainer.children[i];
 		if (child instanceof ReadGroupComponent && !child.isSealed()) {
 			child.seal();
+			if (options?.collapseReadGroups) {
+				child.setPreviewCollapsed(true);
+			}
 		} else if (child instanceof CodemodeGroupComponent && !child.isSealed()) {
 			child.seal();
 		}
@@ -638,6 +646,7 @@ function addToolCallToChat(
 	ui: TUI,
 	cwd: string,
 	expanded: boolean,
+	collapseReadGroups = false,
 ): ToolCallHandle {
 	if (isGroupableActivityTool(toolName, toolDefinition)) {
 		let group = findJoinableGroup(chatContainer, ReadGroupComponent);
@@ -649,7 +658,13 @@ function addToolCallToChat(
 		return group.addCall(toolCallId, args, toolName);
 	}
 	if (isDefaultCodemodeTool(toolName, toolDefinition)) {
-		findJoinableGroup(chatContainer, ReadGroupComponent)?.seal();
+		const readGroup = findJoinableGroup(chatContainer, ReadGroupComponent);
+		if (readGroup) {
+			readGroup.seal();
+			if (collapseReadGroups) {
+				readGroup.setPreviewCollapsed(true);
+			}
+		}
 		let group = findJoinableGroup(chatContainer, CodemodeGroupComponent);
 		if (!group) {
 			group = new CodemodeGroupComponent(options, ui, cwd);
@@ -658,7 +673,7 @@ function addToolCallToChat(
 		}
 		return group.addCall(toolCallId, args, toolDefinition);
 	}
-	sealActiveToolGroups(chatContainer);
+	sealActiveToolGroups(chatContainer, { collapseReadGroups });
 	const component = new ToolExecutionComponent(toolName, toolCallId, args, options, toolDefinition, ui, cwd);
 	component.setExpanded(expanded);
 	chatContainer.addChild(component);
@@ -4151,7 +4166,10 @@ export class InteractiveMode {
 					this.streamingMessage = event.message;
 					this.streamingComponent.updateContent(this.streamingMessage, true);
 					if (this.streamingComponent.hasVisibleContent()) {
-						sealActiveToolGroups(this.chatContainer);
+						sealActiveToolGroups(this.chatContainer, {
+							collapseReadGroups: this.settingsManager.getCollapseToolOutput(),
+							before: this.streamingComponent,
+						});
 					}
 					this.updateLiveOutputTokens(this.streamingMessage);
 
@@ -4172,6 +4190,7 @@ export class InteractiveMode {
 									this.ui,
 									this.sessionManager.getCwd(),
 									this.toolOutputExpanded,
+									this.settingsManager.getCollapseToolOutput(),
 								);
 								this.pendingTools.set(content.id, component);
 								this.turnTools.add(component);
@@ -4227,7 +4246,10 @@ export class InteractiveMode {
 					this.streamingComponent.setStreaming(false);
 					this.streamingComponent.updateContent(this.streamingMessage, false);
 					if (this.streamingComponent.hasVisibleContent()) {
-						sealActiveToolGroups(this.chatContainer);
+						sealActiveToolGroups(this.chatContainer, {
+							collapseReadGroups: this.settingsManager.getCollapseToolOutput(),
+							before: this.streamingComponent,
+						});
 					}
 
 					if (this.streamingMessage.stopReason === "aborted" || this.streamingMessage.stopReason === "error") {
@@ -4241,7 +4263,9 @@ export class InteractiveMode {
 							});
 						}
 						this.pendingTools.clear();
-						sealActiveToolGroups(this.chatContainer);
+						sealActiveToolGroups(this.chatContainer, {
+							collapseReadGroups: this.settingsManager.getCollapseToolOutput(),
+						});
 						this.maybeSuggestBugReport(this.streamingMessage);
 					} else {
 						// Args are now complete - trigger diff computation for edit tools
@@ -4292,6 +4316,7 @@ export class InteractiveMode {
 						this.ui,
 						this.sessionManager.getCwd(),
 						this.toolOutputExpanded,
+						this.settingsManager.getCollapseToolOutput(),
 					);
 					this.pendingTools.set(event.toolCallId, component);
 					this.turnTools.add(component);
@@ -4348,8 +4373,9 @@ export class InteractiveMode {
 					}
 				}
 				if (!event.willRetry) {
-					sealActiveToolGroups(this.chatContainer);
-					if (this.settingsManager.getCollapseToolOutput()) {
+					const collapseToolOutput = this.settingsManager.getCollapseToolOutput();
+					sealActiveToolGroups(this.chatContainer, { collapseReadGroups: collapseToolOutput });
+					if (collapseToolOutput) {
 						for (const component of this.turnTools) {
 							if (NON_COLLAPSIBLE_PREVIEW_TOOLS.has(component.getToolName())) {
 								continue;
@@ -4933,6 +4959,7 @@ export class InteractiveMode {
 							this.ui,
 							this.sessionManager.getCwd(),
 							this.toolOutputExpanded,
+							collapseToolOutput,
 						);
 
 						if (message.stopReason === "aborted" || message.stopReason === "error") {
@@ -4987,7 +5014,7 @@ export class InteractiveMode {
 
 		flushStreamedEntries();
 		if (renderedPendingTools.size === 0) {
-			sealActiveToolGroups(this.chatContainer);
+			sealActiveToolGroups(this.chatContainer, { collapseReadGroups: collapseToolOutput });
 		}
 		for (const child of this.chatContainer.children) {
 			if (child instanceof ReadGroupComponent) child.showLatestCall();
@@ -6029,8 +6056,9 @@ export class InteractiveMode {
 							) {
 								child.setPreviewCollapsed(collapsed);
 							} else if (
-								(child instanceof ReadGroupComponent || child instanceof CodemodeGroupComponent) &&
-								!child.isActiveInTurn(this.turnTools)
+								(child instanceof ReadGroupComponent &&
+									(child.isSealed() || !child.isActiveInTurn(this.turnTools))) ||
+								(child instanceof CodemodeGroupComponent && !child.isActiveInTurn(this.turnTools))
 							) {
 								child.setPreviewCollapsed(collapsed);
 							}

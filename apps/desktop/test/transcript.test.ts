@@ -104,6 +104,9 @@ describe("activity groups", () => {
 			["a", "b", "c"],
 		);
 		assert.equal(groups[0]!.group.sealed, true);
+		assert.equal(groups[0]!.group.previewCollapsed, true);
+		assert.equal(groups[1]!.group.sealed, false);
+		assert.equal(groups[1]!.group.previewCollapsed, false);
 	});
 
 	it("keeps other tools standalone and seals the open group before them", () => {
@@ -115,6 +118,9 @@ describe("activity groups", () => {
 			types(transcript).filter((type) => type !== "assistant"),
 			["activity", "tool", "activity"],
 		);
+		const groups = transcript.items.filter((item) => item.type === "activity");
+		assert.equal(groups[0]!.group.previewCollapsed, true);
+		assert.equal(groups[1]!.group.previewCollapsed, false);
 	});
 
 	it("attaches results and folds finished previews at the end of the run, except edits", () => {
