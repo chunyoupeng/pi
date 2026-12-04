@@ -92,7 +92,7 @@ describe("RPC session commands", () => {
 	});
 
 	async function startRpc(cwd: string, sessionManager: SessionManager): Promise<(line: string) => void> {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const agent = new Agent({
 			getApiKey: () => "test-key",
 			initialState: { model, systemPrompt: "Test", tools: [] },

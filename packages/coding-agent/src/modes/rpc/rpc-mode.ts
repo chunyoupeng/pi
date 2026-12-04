@@ -785,12 +785,11 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			case "list_sessions": {
 				// Same sources as the interactive /resume selector.
 				const sessionManager = session.sessionManager;
+				const customSessionDir = sessionManager.getCustomSessionDir();
 				const infos =
 					command.scope === "all"
-						? sessionManager.usesDefaultSessionDir()
-							? await SessionManager.listAll()
-							: await SessionManager.listAll(sessionManager.getSessionDir())
-						: await SessionManager.list(sessionManager.getCwd(), sessionManager.getSessionDir());
+						? await SessionManager.listAll(customSessionDir)
+						: await SessionManager.list(sessionManager.getCwd(), customSessionDir);
 				const sessions: RpcSessionSummary[] = infos.map(({ allMessagesText: _, created, modified, ...info }) => ({
 					...info,
 					created: created.toISOString(),
