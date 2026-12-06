@@ -36,6 +36,7 @@ import { buildInitialMessage } from "./cli/initial-message.ts";
 import { listModels } from "./cli/list-models.ts";
 import { createProjectTrustContext } from "./cli/project-trust.ts";
 import { selectSession } from "./cli/session-picker.ts";
+import { attachHostCwdSync, handleShellInitCommand, takeHostCwdFile } from "./cli/shell-init.ts";
 import { shouldRunFirstTimeSetup, showFirstTimeSetup, showStartupSelector } from "./cli/startup-ui.ts";
 import { APP_NAME, ENV_SESSION_DIR, expandTildePath, getAgentDir, getPackageDir, VERSION } from "./config.ts";
 import { type CreateAgentSessionRuntimeFactory, createAgentSessionRuntime } from "./core/agent-session-runtime.ts";
@@ -617,6 +618,12 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	// shells, editors and extension processes it starts must not replace it or register commands that later
 	// run with the user's rights (OSC 7577).
 	const programResumeToken = takeProgramResumeToken();
+	// Also consume PI_CWD_FILE before any child process or extension starts, so only this top-level pi
+	// process updates the host shell wrapper's working-directory sync file.
+	const hostCwdFile = takeHostCwdFile();
+	if (handleShellInitCommand(args)) {
+		return;
+	}
 	// Commands and startup selectors can load user-authored themes before runtime creation.
 	setThemeJsonValidator(validateThemeJson);
 	const extensionFactories = [...builtInExtensions, ...(options?.extensionFactories ?? [])];
@@ -933,6 +940,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			noTools: sessionOptions.noTools,
 			customTools: sessionOptions.customTools,
 		});
+		if (hostCwdFile) {
+			attachHostCwdSync(created.session, hostCwdFile, cwd);
+		}
 		const cliThinkingOverride = parsed.thinking !== undefined || cliThinkingFromModel;
 		if (created.session.model && cliThinkingOverride) {
 			created.session.setThinkingLevel(created.session.thinkingLevel);

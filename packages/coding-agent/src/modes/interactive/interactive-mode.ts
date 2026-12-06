@@ -7,6 +7,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AssistantMessageEvent, AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import {
@@ -1357,6 +1358,7 @@ export class InteractiveMode {
 		this.isInitialized = true;
 		this.programStatus.report();
 		this.programResume?.report();
+		this.updateTerminalCwd();
 		this.ensurePngTranscoder();
 
 		this.themeController.applyFromSettings();
@@ -1481,6 +1483,17 @@ export class InteractiveMode {
 		} else {
 			this.ui.terminal.setTitle(`${APP_TITLE} - ${cwdBasename}`);
 		}
+	}
+
+	/**
+	 * Report the active working directory to the terminal via OSC 7 so new splits/tabs follow cwd changes.
+	 */
+	private updateTerminalCwd(): void {
+		const cwd = this.sessionManager.getCwd();
+		if (!path.isAbsolute(cwd)) return;
+		const url = pathToFileURL(cwd);
+		const host = encodeURIComponent(os.hostname());
+		this.ui.terminal.write(`\x1b]7;file://${host}${url.pathname}\x07`);
 	}
 
 	/**
@@ -2577,6 +2590,7 @@ export class InteractiveMode {
 		await this.updateAvailableProviderCount();
 		this.updateEditorBorderColor();
 		this.updateTerminalTitle();
+		this.updateTerminalCwd();
 	}
 
 	private async handleFatalRuntimeError(prefix: string, error: unknown): Promise<never> {
@@ -4133,6 +4147,8 @@ export class InteractiveMode {
 				this.footerDataProvider.setCwd(event.cwd);
 				this.setupAutocompleteProvider();
 				this.updateTerminalTitle();
+				this.updateTerminalCwd();
+				this.programResume?.report();
 				this.footer.invalidate();
 				this.ui.requestRender();
 				break;

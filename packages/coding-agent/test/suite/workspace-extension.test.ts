@@ -7,12 +7,13 @@
  * - /cd command (including /cd -) and memory extension <project_memory> refresh
  */
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
+import { attachHostCwdSync } from "../../src/cli/shell-init.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
@@ -479,5 +480,41 @@ describe("workspace extension with real AgentSession", () => {
 		await harness.session.waitForIdle();
 
 		expect(turn2ProjectMemorySection).toContain("PROJ_B_UNIQUE_MEMORY_TITLE");
+	});
+
+	it("syncs switch_workspace, bash cd, and /cd - to the host shell cwd file", async () => {
+		const harness = await createHarness({ extensionFactories: [workspaceExtension] });
+		harnesses.push(harness);
+		await harness.session.bindExtensions({ uiContext: createTestUiContext(), mode: "tui" });
+
+		const cwdFile = join(harness.tempDir, ".host-cwd");
+		const projA = join(harness.tempDir, "proj-a");
+		const projB = join(harness.tempDir, "proj-b");
+		mkdirSync(projA, { recursive: true });
+		mkdirSync(projB, { recursive: true });
+
+		const unsub = attachHostCwdSync(harness.session, cwdFile, harness.tempDir);
+		expect(readFileSync(cwdFile, "utf8")).toBe("");
+
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("switch_workspace", { path: "proj-a" })]),
+			fauxAssistantMessage("In proj-a."),
+			fauxAssistantMessage([fauxToolCall("bash", { command: `cd '${projB}'` })]),
+			fauxAssistantMessage("In proj-b."),
+		]);
+
+		await harness.session.prompt("Switch to proj-a");
+		await harness.session.waitForIdle();
+		expect(readFileSync(cwdFile, "utf8").trim()).toBe(projA);
+
+		await harness.session.prompt("cd into proj-b");
+		await harness.session.waitForIdle();
+		expect(readFileSync(cwdFile, "utf8").trim()).toBe(realpathSync(projB));
+
+		await harness.session.prompt(`/cd ${harness.tempDir}`);
+		await harness.session.waitForIdle();
+		expect(readFileSync(cwdFile, "utf8")).toBe("");
+
+		unsub();
 	});
 });
