@@ -149,10 +149,11 @@ export interface LabelEntry extends SessionEntryBase {
 	label: string | undefined;
 }
 
-/** Session metadata entry (e.g., user-defined display name). */
+/** Session metadata entry (e.g., user-defined display name, mark status). */
 export interface SessionInfoEntry extends SessionEntryBase {
 	type: "session_info";
 	name?: string;
+	marked?: boolean;
 }
 
 /**
@@ -245,6 +246,8 @@ export interface SessionInfo {
 	cwd: string;
 	/** User-defined display name from session_info entries. */
 	name?: string;
+	/** Whether this session is marked for quick lookup in /resume. */
+	marked?: boolean;
 	/** Path to the parent session (if this session was forked). */
 	parentSessionPath?: string;
 	created: Date;
@@ -271,6 +274,7 @@ export type ReadonlySessionManager = Pick<
 	| "getEntries"
 	| "getTree"
 	| "getSessionName"
+	| "isSessionMarked"
 >;
 
 function createSessionId(): string {
@@ -825,6 +829,7 @@ async function buildSessionInfo(
 		let firstMessage = "";
 		const allMessages: string[] = [];
 		let name: string | undefined;
+		let marked = false;
 		let lastActivityTime: number | undefined;
 
 		// No signal for the stream: leaving the loop early stops readline from listening for the stream's
@@ -844,9 +849,14 @@ async function buildSessionInfo(
 					continue;
 				}
 
-				// Extract session name (use latest, including explicit clears)
+				// Extract session metadata (use latest per field, including explicit clears)
 				if (entry.type === "session_info") {
-					name = entry.name?.trim() || undefined;
+					if (entry.name !== undefined) {
+						name = entry.name.trim() || undefined;
+					}
+					if (entry.marked !== undefined) {
+						marked = entry.marked;
+					}
 				}
 
 				if (entry.type !== "message") continue;
@@ -892,6 +902,7 @@ async function buildSessionInfo(
 			id: header.id,
 			cwd,
 			name,
+			...(marked ? { marked: true } : {}),
 			parentSessionPath,
 			created: new Date(header.timestamp),
 			modified,
@@ -1394,18 +1405,43 @@ export class SessionManager {
 		return entry.id;
 	}
 
-	/** Get the current session name from the latest session_info entry, if any. */
+	/** Get the current session name from the latest named session_info entry, if any. */
 	getSessionName(): string | undefined {
-		// Walk entries in reverse to find the latest session_info entry.
+		// Walk entries in reverse to find the latest session_info entry with a name field.
 		// Empty names explicitly clear the session title. Reads fileEntries directly: the footer
 		// calls this on every frame, and getEntries() copies the whole session.
 		for (let i = this.fileEntries.length - 1; i >= 0; i--) {
 			const entry = this.fileEntries[i];
-			if (entry.type === "session_info") {
-				return entry.name?.trim() || undefined;
+			if (entry.type === "session_info" && entry.name !== undefined) {
+				return entry.name.trim() || undefined;
 			}
 		}
 		return undefined;
+	}
+
+	/** Append a session mark entry (bookmarking the session for /resume). Returns entry id. */
+	appendSessionMark(marked: boolean): string {
+		const entry: SessionInfoEntry = {
+			type: "session_info",
+			id: generateId(this.byId),
+			parentId: this.leafId,
+			timestamp: new Date().toISOString(),
+			marked,
+		};
+		this._appendEntry(entry);
+		return entry.id;
+	}
+
+	/** Get whether the current session is marked from the latest marked session_info entry. */
+	isSessionMarked(): boolean {
+		// Reads fileEntries directly because the footer calls this on every frame.
+		for (let i = this.fileEntries.length - 1; i >= 0; i--) {
+			const entry = this.fileEntries[i];
+			if (entry.type === "session_info" && entry.marked !== undefined) {
+				return entry.marked;
+			}
+		}
+		return false;
 	}
 
 	/**

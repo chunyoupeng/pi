@@ -196,8 +196,14 @@ export class FooterComponent implements Component {
 			location += ` ${theme.fg("dim", "(")}${theme.fg("accent", branch)}${theme.fg("dim", ")")}`;
 		}
 		const sessionName = this.session.sessionManager.getSessionName();
-		if (sessionName) {
-			location += ` ${theme.fg("dim", "•")} ${theme.fg("text", sessionName)}`;
+		const sessionMarked = this.session.sessionManager.isSessionMarked();
+		if (sessionName || sessionMarked) {
+			const markBadge = sessionMarked ? theme.fg("warning", "★") : "";
+			const label =
+				markBadge && sessionName
+					? `${markBadge} ${theme.fg("text", sessionName)}`
+					: markBadge || theme.fg("text", sessionName!);
+			location += ` ${theme.fg("dim", "•")} ${label}`;
 		}
 
 		// Model: provider / model · thinking → routed

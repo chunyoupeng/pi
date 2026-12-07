@@ -1478,10 +1478,11 @@ export class InteractiveMode {
 	private updateTerminalTitle(): void {
 		const cwdBasename = path.basename(this.sessionManager.getCwd());
 		const sessionName = this.sessionManager.getSessionName();
+		const markPrefix = this.sessionManager.isSessionMarked() ? "★ " : "";
 		if (sessionName) {
-			this.ui.terminal.setTitle(`${APP_TITLE} - ${sessionName} - ${cwdBasename}`);
+			this.ui.terminal.setTitle(`${markPrefix}${APP_TITLE} - ${sessionName} - ${cwdBasename}`);
 		} else {
-			this.ui.terminal.setTitle(`${APP_TITLE} - ${cwdBasename}`);
+			this.ui.terminal.setTitle(`${markPrefix}${APP_TITLE} - ${cwdBasename}`);
 		}
 	}
 
@@ -3849,6 +3850,11 @@ export class InteractiveMode {
 			}
 			if (text === "/name" || text.startsWith("/name ")) {
 				this.handleNameCommand(text);
+				this.editor.setText("");
+				return;
+			}
+			if (text === "/mark" || text.startsWith("/mark ")) {
+				this.handleMarkCommand(text);
 				this.editor.setText("");
 				return;
 			}
@@ -7780,9 +7786,43 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
+	private handleMarkCommand(text: string): void {
+		const arg = text
+			.replace(/^\/mark\s*/, "")
+			.trim()
+			.toLowerCase();
+		let nextMarked: boolean;
+		if (!arg) {
+			nextMarked = !this.sessionManager.isSessionMarked();
+		} else if (arg === "on") {
+			nextMarked = true;
+		} else if (arg === "off" || arg === "clear") {
+			nextMarked = false;
+		} else {
+			this.showWarning("Usage: /mark [on|off]");
+			this.ui.requestRender();
+			return;
+		}
+
+		this.session.setSessionMarked(nextMarked);
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(
+			new ThemedText(
+				() =>
+					nextMarked
+						? `${theme.fg("warning", "★")} ${theme.fg("dim", "Session marked")}`
+						: theme.fg("dim", "Session unmarked"),
+				1,
+				0,
+			),
+		);
+		this.ui.requestRender();
+	}
+
 	private handleSessionCommand(): void {
 		const stats = this.session.getSessionStats();
 		const sessionName = this.sessionManager.getSessionName();
+		const sessionMarked = this.sessionManager.isSessionMarked();
 		const entries = this.sessionManager.getEntries();
 		const cacheWaste = computeCacheWaste(entries, this.session.modelRuntime);
 
@@ -7800,6 +7840,9 @@ export class InteractiveMode {
 			let info = `${theme.bold("Session Info")}\n\n`;
 			if (sessionName) {
 				info += `${theme.fg("dim", "Name:")} ${sessionName}\n`;
+			}
+			if (sessionMarked) {
+				info += `${theme.fg("dim", "Marked:")} ${theme.fg("warning", "★")}\n`;
 			}
 			info += `${theme.fg("dim", "File:")} ${stats.sessionFile ?? "In-memory"}\n`;
 			info += `${theme.fg("dim", "ID:")} ${stats.sessionId}\n\n`;

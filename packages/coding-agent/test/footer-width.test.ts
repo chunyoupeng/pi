@@ -81,6 +81,7 @@ function createSession(options: {
 			getSessionId: () => "test-session",
 			getLeafId: () => null,
 			getSessionName: () => options.sessionName,
+			isSessionMarked: () => false,
 			getCwd: () => "/tmp/project",
 		},
 		getContextUsage: () => options.contextUsage ?? { contextWindow: 200_000, percent: 12.3 },

@@ -226,7 +226,7 @@ export type AgentSessionEvent =
 	  }
 	| { type: "compaction_start"; reason: "manual" | "threshold" | "overflow" }
 	| { type: "entry_appended"; entry: SessionEntry }
-	| { type: "session_info_changed"; name: string | undefined }
+	| { type: "session_info_changed"; name: string | undefined; marked?: boolean }
 	| { type: "thinking_level_changed"; level: ThinkingLevel }
 	| { type: "cwd_changed"; previousCwd: string; cwd: string }
 	| {
@@ -1791,6 +1791,11 @@ export class AgentSession {
 	/** Current session display name, if set */
 	get sessionName(): string | undefined {
 		return this.sessionManager.getSessionName();
+	}
+
+	/** Whether the current session is marked */
+	get sessionMarked(): boolean {
+		return this.sessionManager.isSessionMarked();
 	}
 
 	/** Scoped models for cycling (from --models flag) */
@@ -4187,7 +4192,25 @@ export class AgentSession {
 	 */
 	setSessionName(name: string): void {
 		this.sessionManager.appendSessionInfo(name);
-		const event = { type: "session_info_changed", name: this.sessionManager.getSessionName() } as const;
+		const event = {
+			type: "session_info_changed",
+			name: this.sessionManager.getSessionName(),
+			marked: this.sessionManager.isSessionMarked(),
+		} as const;
+		this._emit(event);
+		void this._extensionRunner.emit(event);
+	}
+
+	/**
+	 * Set or clear the mark on the current session.
+	 */
+	setSessionMarked(marked: boolean): void {
+		this.sessionManager.appendSessionMark(marked);
+		const event = {
+			type: "session_info_changed",
+			name: this.sessionManager.getSessionName(),
+			marked: this.sessionManager.isSessionMarked(),
+		} as const;
 		this._emit(event);
 		void this._extensionRunner.emit(event);
 	}

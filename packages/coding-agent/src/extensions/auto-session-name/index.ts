@@ -57,7 +57,9 @@ export default function autoSessionNameExtension(pi: ExtensionAPI): void {
 			ctx.sessionManager
 				.getEntries()
 				.some(
-					(entry) => entry.type === "session_info" || (entry.type === "custom" && entry.customType === ENTRY_TYPE),
+					(entry) =>
+						(entry.type === "session_info" && entry.name !== undefined) ||
+						(entry.type === "custom" && entry.customType === ENTRY_TYPE),
 				)
 		) {
 			return;
@@ -94,7 +96,7 @@ export default function autoSessionNameExtension(pi: ExtensionAPI): void {
 				ctx.sessionManager.getSessionId() !== sessionId ||
 				ctx.sessionManager.getLeafId() !== leafId ||
 				pi.getSessionName() ||
-				ctx.sessionManager.getEntries().some((entry) => entry.type === "session_info")
+				ctx.sessionManager.getEntries().some((entry) => entry.type === "session_info" && entry.name !== undefined)
 			) {
 				return;
 			}

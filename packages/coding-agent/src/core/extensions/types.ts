@@ -802,6 +802,8 @@ export interface SessionInfoChangedEvent {
 	type: "session_info_changed";
 	/** Current normalized session name. Undefined when the name is cleared. */
 	name: string | undefined;
+	/** Whether the current session is marked. */
+	marked?: boolean;
 }
 
 /** Fired when the active session working directory changes. */

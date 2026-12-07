@@ -601,8 +601,13 @@ class TreeList implements Component {
 				parts.push("branch summary", entry.summary);
 				break;
 			case "session_info":
-				parts.push("title");
-				if (entry.name) parts.push(entry.name);
+				if (entry.name !== undefined) {
+					parts.push("title");
+					if (entry.name) parts.push(entry.name);
+				}
+				if (entry.marked !== undefined) {
+					parts.push("mark", entry.marked ? "marked" : "unmarked");
+				}
 				break;
 			case "model_change":
 				parts.push("model", entry.modelId);
@@ -858,11 +863,23 @@ class TreeList implements Component {
 			case "label":
 				result = theme.fg("dim", `[label: ${entry.label ?? "(cleared)"}]`);
 				break;
-			case "session_info":
-				result = entry.name
-					? [theme.fg("dim", "[title: "), theme.fg("dim", entry.name), theme.fg("dim", "]")].join("")
-					: [theme.fg("dim", "[title: "), theme.italic(theme.fg("dim", "empty")), theme.fg("dim", "]")].join("");
+			case "session_info": {
+				const tags: string[] = [];
+				if (entry.name !== undefined) {
+					tags.push(
+						entry.name
+							? [theme.fg("dim", "[title: "), theme.fg("dim", entry.name), theme.fg("dim", "]")].join("")
+							: [theme.fg("dim", "[title: "), theme.italic(theme.fg("dim", "empty")), theme.fg("dim", "]")].join(
+									"",
+								),
+					);
+				}
+				if (entry.marked !== undefined) {
+					tags.push(theme.fg("dim", entry.marked ? "[marked]" : "[unmarked]"));
+				}
+				result = tags.join(" ");
 				break;
+			}
 			default:
 				result = "";
 		}

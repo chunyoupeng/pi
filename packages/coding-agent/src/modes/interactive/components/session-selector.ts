@@ -466,9 +466,11 @@ class SessionList implements Component, Focusable {
 			const isSelected = i === this.selectedIndex;
 			const isConfirmingDelete = session.path === this.confirmingDeletePath;
 			const isCurrent = this.isCurrentSessionPath(session.path);
+			const isMarked = Boolean(session.marked);
 
 			// Build tree prefix
 			const prefix = this.buildTreePrefix(node);
+			const markPrefix = isMarked ? theme.fg(isConfirmingDelete ? "error" : "warning", "★ ") : "";
 
 			// Session display text (name or first message)
 			const hasName = !!session.name;
@@ -491,8 +493,9 @@ class SessionList implements Component, Focusable {
 
 			// Calculate available width for message
 			const prefixWidth = visibleWidth(prefix);
+			const markWidth = visibleWidth(markPrefix);
 			const rightWidth = visibleWidth(rightPart) + 2; // +2 for spacing
-			const availableForMsg = width - 2 - prefixWidth - rightWidth; // -2 for cursor
+			const availableForMsg = width - 2 - prefixWidth - markWidth - rightWidth; // -2 for cursor
 
 			const truncatedMsg = truncateToWidth(normalizedMessage, Math.max(10, availableForMsg), "…");
 
@@ -511,7 +514,7 @@ class SessionList implements Component, Focusable {
 			}
 
 			// Build line
-			const leftPart = cursor + theme.fg("dim", prefix) + styledMsg;
+			const leftPart = cursor + theme.fg("dim", prefix) + markPrefix + styledMsg;
 			const leftWidth = visibleWidth(leftPart);
 			const spacing = Math.max(1, width - leftWidth - visibleWidth(rightPart));
 			const styledRight = theme.fg(isConfirmingDelete ? "error" : "dim", rightPart);

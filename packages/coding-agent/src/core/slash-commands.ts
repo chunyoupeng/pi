@@ -28,6 +28,7 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "bug", description: "Report a bug to the Pi developers", argumentHint: "<description>" },
 	{ name: "copy", description: "Copy last agent message to clipboard" },
 	{ name: "name", description: "Set session display name" },
+	{ name: "mark", description: "Toggle mark on current session (shows ★ in /resume)" },
 	{ name: "session", description: "Show session info and stats" },
 	{ name: "context", description: "Show context usage breakdown and inspector panel" },
 	{ name: "changelog", description: "Show changelog entries" },

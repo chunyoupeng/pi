@@ -138,6 +138,7 @@ export interface RpcSessionSummary {
 	id: string;
 	cwd: string;
 	name?: string;
+	marked?: boolean;
 	parentSessionPath?: string;
 	created: string;
 	modified: string;
