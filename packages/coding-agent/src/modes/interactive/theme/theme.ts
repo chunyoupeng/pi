@@ -1065,15 +1065,7 @@ export function getLanguageFromPath(filePath: string): string | undefined {
 
 export function getMarkdownTheme(): MarkdownTheme {
 	return {
-		heading: (text: string) => theme.fg("mdHeading", text),
-		headingLevels: [
-			(text: string) => theme.fg("mdHeading1", text),
-			(text: string) => theme.fg("mdHeading2", text),
-			(text: string) => theme.fg("mdHeading3", text),
-			(text: string) => theme.fg("mdHeading4", text),
-			(text: string) => theme.fg("mdHeading5", text),
-			(text: string) => theme.fg("mdHeading6", text),
-		],
+		heading: (text: string) => theme.bold(text),
 		link: (text: string) => theme.fg("mdLink", text),
 		linkUrl: (text: string) => theme.fg("mdLinkUrl", text),
 		code: (text: string) => theme.fg("mdCode", text),
