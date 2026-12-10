@@ -1,4 +1,4 @@
-// Built-in subagents: the `agent` tool delegates a task to an isolated in-process agent, in the background by default.
+// Built-in subagents: the `agent` tool delegates a task to an isolated in-process background agent.
 import { type Static, Type } from "typebox";
 import {
 	type AgentToolResult,
@@ -27,7 +27,6 @@ import {
 import { runSubagent, type SubagentPromptContext } from "./runner.ts";
 import {
 	formatBackgroundStart,
-	formatForegroundResult,
 	formatNotification,
 	formatRunList,
 	SUBAGENT_NOTIFICATION_TYPE,
@@ -47,12 +46,6 @@ const AgentParams = Type.Object({
 	subagent_type: Type.Optional(
 		Type.String({
 			description: `Name of the subagent to run (default "${DEFAULT_SUBAGENT}"). The system prompt lists the available subagents.`,
-		}),
-	),
-	run_in_background: Type.Optional(
-		Type.Boolean({
-			description:
-				"Default true: return at once and receive a notification with the report when the subagent finishes. Set false only when you cannot continue without the report; the report then comes back as this tool's result.",
 		}),
 	),
 });
@@ -110,7 +103,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 	const refreshStatus = (): void => {
 		if (!currentCtx) return;
 		let running = 0;
-		for (const run of runs.values()) if (run.status === "running" && run.background) running++;
+		for (const run of runs.values()) if (run.status === "running") running++;
 		const th = tryGetTheme(currentCtx);
 		const text =
 			running === 0 ? undefined : th ? renderSubagentFooterStatus(running, th) : `agents: ${running} running`;
@@ -135,7 +128,6 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		definition: SubagentDefinition,
 		choice: SubagentModelChoice,
 		ctx: ExtensionContext,
-		onToolUse: (run: SubagentRun) => void,
 	): { run: SubagentRun; done: Promise<void> } => {
 		const run: SubagentRun = {
 			id: `agent-${nextSeq++}`,
@@ -143,7 +135,6 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			description: params.description,
 			model: `${choice.model.provider}/${choice.model.id}`,
 			warning: choice.warning,
-			background: params.run_in_background ?? true,
 			status: "running",
 			toolUses: 0,
 			startedAt: Date.now(),
@@ -162,7 +153,6 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			onToolUse: (activity) => {
 				run.activity = activity;
 				run.toolUses++;
-				onToolUse(run);
 			},
 		}).then(
 			(outcome) => applyOutcome(run, outcome),
@@ -179,18 +169,18 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			name: "agent",
 			label: "Agent",
 			description:
-				"Delegate a task to a subagent with its own isolated context window. It runs in the background by default: the call returns at once and a notification with the subagent's report arrives when it finishes. The subagent sees none of this conversation, only the prompt you write.",
-			promptSnippet: "Delegate a task to an isolated subagent, in the background by default",
+				"Delegate a task to a subagent with its own isolated context window. It always runs in the background: the call returns at once and a notification with the subagent's report arrives when it finishes. The subagent sees none of this conversation, only the prompt you write.",
+			promptSnippet: "Delegate a task to an isolated background subagent",
 			promptGuidelines: [
 				"Use `agent` for broad searches or self-contained multi-step tasks whose intermediate output you do not need in your own context. Do simple lookups yourself; a subagent starts cold and has to rediscover context.",
 				"Write the `agent` prompt as a full brief: the subagent sees none of this conversation. Launch independent subagents in the same response so they run in parallel.",
-				"Background subagents notify you when they finish; do not poll for them or predict their results. When a report arrives, tell the user what matters in it.",
+				"Subagents always run in the background and notify you when they finish; do not poll for them or predict their results. When a report arrives, tell the user what matters in it.",
 			],
 			parameters: AgentParams,
 			executionMode: "parallel",
 			renderCall: (args, theme) => renderAgentToolCall(args, theme),
 			renderResult: (result, options, theme) => renderAgentToolResult(result, options, theme),
-			execute: async (_toolCallId, params, signal, onUpdate, ctx) => {
+			execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
 				currentCtx = ctx;
 				if (!ctx.model) throw new Error("No model is selected, so no subagent can run.");
 				const { definitions } = getCatalog(ctx);
@@ -200,28 +190,14 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 					throw new Error(`Unknown subagent '${name}'. Available: ${[...definitions.keys()].join(", ")}`);
 				}
 				const choice = resolveSubagentModel(definition, ctx.model, ctx.thinkingLevel ?? "off", ctx.modelRegistry);
-				const { run, done } = startRun(params, definition, choice, ctx, (active) => {
-					if (!active.background) onUpdate?.(toolResult(active, active.activity ?? ""));
-				});
+				const { run, done } = startRun(params, definition, choice, ctx);
 
-				if (run.background) {
-					void done.then(() => {
-						refreshStatus();
-						notify(run);
-					});
+				void done.then(() => {
 					refreshStatus();
-					return toolResult(run, formatBackgroundStart(run));
-				}
-
-				// A foreground run belongs to this tool call: aborting the turn stops it.
-				const stop = (): void => run.controller.abort();
-				signal?.addEventListener("abort", stop, { once: true });
-				try {
-					await done;
-				} finally {
-					signal?.removeEventListener("abort", stop);
-				}
-				return { ...toolResult(run, formatForegroundResult(run)), isError: run.status === "failed" };
+					notify(run);
+				});
+				refreshStatus();
+				return toolResult(run, formatBackgroundStart(run));
 			},
 		}),
 	);

@@ -20,7 +20,6 @@ export interface SubagentSnapshot {
 	model: string;
 	/** Why the configured model was not used, when it was not. */
 	warning?: string;
-	background: boolean;
 	status: SubagentStatus;
 	/** The tool call the subagent is running now. */
 	activity?: string;
@@ -62,7 +61,7 @@ export function formatBackgroundStart(run: SubagentSnapshot): string {
 	].join("\n");
 }
 
-/** The completion notification text delivered to the main agent for a background run. */
+/** The completion notification text delivered to the main agent when a subagent finishes. */
 export function formatNotification(run: SubagentSnapshot): string {
 	const header = `[Subagent ${run.status}: ${run.id} (${run.type})]`;
 	const lines = [header, `Task: ${run.description}`, `Model: ${run.model}`, `Stats: ${formatRunStats(run)}`];
@@ -81,20 +80,6 @@ export function formatNotification(run: SubagentSnapshot): string {
 		lines.push("The subagent was stopped before it finished; there is no report.");
 	}
 	return lines.join("\n");
-}
-
-/** The tool result text for a run the main agent waited on. */
-export function formatForegroundResult(run: SubagentSnapshot): string {
-	switch (run.status) {
-		case "completed":
-			return run.warning ? `Warning: ${run.warning}\n\n${run.report ?? ""}` : (run.report ?? "");
-		case "failed":
-			return `Subagent ${run.id} failed: ${run.error ?? "unknown error"}`;
-		case "stopped":
-			return `Subagent ${run.id} was stopped before it finished.`;
-		case "running":
-			return `Subagent ${run.id} is running.`;
-	}
 }
 
 /** Plain-text list of runs for `/agents` outside the TUI. */

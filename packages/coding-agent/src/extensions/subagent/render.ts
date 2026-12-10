@@ -60,13 +60,9 @@ export function renderSubagentFooterStatus(running: number, theme: Theme): strin
 	return `${theme.fg("muted", "agents:")} ${theme.fg("accent", `● ${running} running`)}`;
 }
 
-export function renderAgentToolCall(
-	args: { description?: string; subagent_type?: string; run_in_background?: boolean },
-	theme: Theme,
-): Text {
+export function renderAgentToolCall(args: { description?: string; subagent_type?: string }, theme: Theme): Text {
 	let text = `${theme.fg("toolTitle", theme.bold("agent "))}${theme.fg("muted", args.subagent_type ?? "general-purpose")}`;
 	if (args.description) text += ` ${theme.fg("text", args.description)}`;
-	if (args.run_in_background === false) text += ` ${theme.fg("dim", "(foreground)")}`;
 	return new Text(text, 0, 0);
 }
 
@@ -81,9 +77,8 @@ export function renderAgentToolResult(
 		return new Text(theme.fg("error", first?.type === "text" && first.text ? first.text : ""), 0, 0);
 	}
 	if (run.status === "running") {
-		const label = run.background ? "running in the background" : (run.activity ?? "starting");
 		return new Text(
-			`${theme.fg("accent", `● ${run.id}`)} ${theme.fg("dim", `${label} · ${formatRunStats(run)}`)}`,
+			`${theme.fg("accent", `● ${run.id}`)} ${theme.fg("dim", `running in the background · ${formatRunStats(run)}`)}`,
 			0,
 			0,
 		);

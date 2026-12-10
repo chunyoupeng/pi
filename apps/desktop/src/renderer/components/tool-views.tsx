@@ -357,17 +357,13 @@ function AgentView({ run, expanded, onToggle }: ToolViewProps): ReactNode {
 			<span className="tool-title">agent </span>
 			<span className="muted">{String(args.subagent_type ?? "general-purpose")}</span>
 			{args.description ? <span> {String(args.description)}</span> : null}
-			{args.run_in_background === false ? <span className="dim"> (foreground)</span> : null}
 		</>
 	);
 	const body = snapshot?.run ? (
 		snapshot.run.status === "running" ? (
 			<div>
 				<span className="accent">● {snapshot.run.id}</span>{" "}
-				<span className="dim">
-					{snapshot.run.background ? "running in the background" : (snapshot.run.activity ?? "starting")} ·{" "}
-					{runStats(snapshot.run, Date.now())}
-				</span>
+				<span className="dim">running in the background · {runStats(snapshot.run, Date.now())}</span>
 			</div>
 		) : (
 			<SubagentRun run={snapshot.run} expanded={expanded} />
