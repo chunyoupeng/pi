@@ -1,8 +1,8 @@
 import { type MemoryStore, parseLinks } from "./store.ts";
 import { GLOBAL_CHAR_BUDGET, type MemoryEntry, PROJECT_CHAR_BUDGET } from "./types.ts";
 
-export const DEFAULT_DREAM_IDLE_MS = 3 * 60 * 60 * 1000; // 3 hours
-export const DEFAULT_DREAM_JITTER_MS = 5 * 60 * 1000; // 0..5 min jitter
+export const DEFAULT_DREAM_IDLE_MS = 55 * 60 * 1000; // 55 minutes
+export const DEFAULT_DREAM_JITTER_MS = 3 * 60 * 1000; // 0..3 min jitter (finishes before 1h ACP idle close)
 export const MEMORY_DREAM_CUSTOM_TYPE = "memory-dream";
 
 export type DreamTriggerKind = "manual" | "idle";
