@@ -6,27 +6,23 @@ import {
 	allow,
 	constant,
 	defineFacet,
-	INPUT_ENTRY,
-	type InputAuthor,
-	inputDraft,
 	type JsonObject,
-	senderText,
+	type Provider,
 	ToolResultEntry,
 	UserEntry,
 	until,
 } from "@earendil-works/p4/v1";
+import { type InputAuthor, inputDraft } from "@earendil-works/p4/v1/harness";
 import {
 	fauxAssistantMessage,
 	fauxProvider,
 	LiveDoc,
-	type OpenHarness,
-	type Provider,
 	ROOT_CONVERSATION_ID,
-	SessionHarness,
 	type Tx,
-	thingHarness,
 } from "@earendil-works/p4/v1/worker";
-import { ProbeNote, ProbeProvider, TranscriptProbe } from "./contract.ts";
+import { type OpenHarness, SessionHarness, thingHarness } from "@earendil-works/p4/v1/worker/harness";
+import { ModelProviderCode } from "@earendil-works/p4/v1/worker/providers";
+import { PROBE_PROVIDER, ProbeNote, ProbeProvider, TranscriptProbe } from "./contract.ts";
 
 /** The main conversation. */
 const MAIN = ROOT_CONVERSATION_ID;
@@ -60,26 +56,43 @@ function png(bytes: number): string {
 }
 
 export default defineFacet((host, self) => {
-	// One faux provider per provider thing: its answer waits until its run is aborted (a test's Stop).
-	const providers = new Map<string, Provider>();
-	thingHarness(self, ProbeProvider, (things) => ({
-		providers: things.map(({ thing }) => {
-			let provider = providers.get(thing);
-			if (provider === undefined) {
-				const faux = fauxProvider({ provider: thing, models: [{ id: "m1" }] });
-				const waitingAnswer = (_context: unknown, options: { signal?: AbortSignal } | undefined) =>
-					new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => {
-						options?.signal?.addEventListener("abort", () => resolve(fauxAssistantMessage("stopped")), {
-							once: true,
-						});
-					});
-				faux.setResponses([waitingAnswer, waitingAnswer, waitingAnswer]);
-				provider = faux.provider;
-				providers.set(thing, provider);
+	// Its model's code: a faux provider whose answer waits until its run is aborted (a test's Stop) or the probe's
+	// `letAnswer` lets it ("released").
+	const waiting: (() => void)[] = [];
+	let released = 0;
+	const waitingAnswer = (_context: unknown, options: { signal?: AbortSignal } | undefined) =>
+		new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => {
+			if (released > 0) {
+				released--;
+				resolve(fauxAssistantMessage("released"));
+				return;
 			}
-			return provider;
-		}),
-	}));
+			const answer = () => resolve(fauxAssistantMessage("released"));
+			waiting.push(answer);
+			const stop = () => {
+				// A stopped request takes no release.
+				const at = waiting.indexOf(answer);
+				if (at !== -1) waiting.splice(at, 1);
+				resolve(fauxAssistantMessage("stopped"));
+			};
+			options?.signal?.addEventListener("abort", stop, { once: true });
+		});
+	thingHarness(self, ProbeProvider);
+	self.contribute(ModelProviderCode, [
+		{
+			kind: ProbeProvider.name,
+			load: async (): Promise<Provider> => {
+				const faux = fauxProvider({ provider: PROBE_PROVIDER, models: [{ id: "m1" }] });
+				return {
+					...faux.provider,
+					streamSimple: (model, context, options) => {
+						faux.setResponses([waitingAnswer]);
+						return faux.provider.streamSimple(model, context, options);
+					},
+				};
+			},
+		},
+	]);
 	// One clock for every probe object of the worker (each test's writer call holds one anew): two messages never share
 	// a time, as two responses never do (the transcript tells a streaming answer from its committed entry by its time).
 	let clock = Date.now();
@@ -318,6 +331,12 @@ export default defineFacet((host, self) => {
 					}, ctx);
 					return null;
 				},
+				letAnswer: async () => {
+					const answer = waiting.shift();
+					if (answer === undefined) released++;
+					else answer();
+					return null;
+				},
 				settle: async ({ toolCall, result: output }, ctx) => {
 					await (await open(ctx)).durable.commit(async (tx) => {
 						await result(tx, toolCall, output, false);
@@ -346,11 +365,12 @@ async function said(tx: Tx, from: InputAuthor | undefined, content: Content, at:
 		await tx.appendEntry(UserEntry, MAIN, { model: [{ role: "user", content: [...parts], timestamp: at }] });
 		return;
 	}
-	await tx.appendEntry(MAIN, {
-		kind: INPUT_ENTRY,
-		data: { author: from },
-		model: [{ role: "user", content: [{ type: "text", text: senderText(from) }, ...parts], timestamp: at }],
-	});
+	// The entry and its sender block as the harness writes them (`inputDraft`), then the parts said.
+	const {
+		entry,
+		content: [sender],
+	} = inputDraft(from, "", []);
+	await tx.appendEntry(MAIN, { ...entry, model: [{ role: "user", content: [sender!, ...parts], timestamp: at }] });
 }
 
 /** Waits until `at` (a `Date.now()` time). */
