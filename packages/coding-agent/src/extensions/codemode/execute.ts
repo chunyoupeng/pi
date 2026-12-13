@@ -527,6 +527,26 @@ function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): unk
 	return text;
 }
 
+/** Tool overrides and hooks can replace details. Keep only the fields used for display. */
+function nestedFileChanges({ toolCall, result, isError }: AgentToolCallOutcome): CodemodeNestedCall["fileChanges"] {
+	const details: unknown = result.details;
+	if (typeof details !== "object" || details === null) return undefined;
+	if (toolCall.name === "edit" && !isError) {
+		const path: unknown = toolCall.arguments.path;
+		if (typeof path === "string" && "diff" in details && typeof details.diff === "string" && details.diff) {
+			return [{ path, diff: details.diff }];
+		}
+	}
+	// Shell commands can change files before exiting with a nonzero status.
+	if (toolCall.name !== "bash" && toolCall.name !== "powershell") return undefined;
+	if (!("fileChanges" in details) || !Array.isArray(details.fileChanges)) return undefined;
+	return details.fileChanges.flatMap((change: ScriptValue) =>
+		typeof change?.path === "string" && typeof change.diff === "string" && change.diff
+			? [{ path: change.path, diff: change.diff }]
+			: [],
+	);
+}
+
 /**
  * Run one script. Without a session context (a plain Agent or a direct call) scripts cannot call
  * tools, `store()` starts empty, and writes are dropped.
@@ -584,6 +604,8 @@ export async function executeCodemode(
 			} else {
 				record.status = "ok";
 			}
+			const changes = nestedFileChanges(outcome);
+			if (changes?.length) record.fileChanges = changes;
 			publish();
 			return toScriptValue(tool, outcome);
 		},

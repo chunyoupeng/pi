@@ -13,10 +13,8 @@ import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { SwarmBoardView } from "./board-view.ts";
 import { createHostContextFromExtension, SwarmManager, type SwarmManagerOptions } from "./manager.ts";
 import {
-	renderBoardPostToolCall,
-	renderBoardPostToolResult,
-	renderBoardReadToolCall,
-	renderBoardReadToolResult,
+	renderBoardToolCall,
+	renderBoardToolResult,
 	renderSwarmFooterStatus,
 	renderSwarmNotificationMessage,
 	renderSwarmToolCall,
@@ -24,8 +22,8 @@ import {
 	renderThemedSwarmStatus,
 } from "./render.ts";
 import {
-	type BoardPostToolDetails,
-	type BoardReadToolDetails,
+	BOARD_ACTIONS,
+	type BoardToolDetails,
 	COORDINATOR_NAME,
 	formatBoardPosts,
 	formatCoordinatorNotification,
@@ -137,11 +135,14 @@ const SwarmParams = Type.Object({
 	),
 });
 
-const BoardPostParams = Type.Object({
+const BoardParams = Type.Object({
+	action: StringEnum(BOARD_ACTIONS, {
+		description: "What to do: post or read",
+	}),
 	message: Type.Optional(
 		Type.String({
 			description:
-				"Public message to post on the shared swarm board. Mention @worker or @all to wake waiting/stopped members.",
+				"For post: public message to post on the shared swarm board. Mention @worker or @all to wake waiting/stopped members.",
 		}),
 	),
 	messages: Type.Optional(
@@ -151,28 +152,24 @@ const BoardPostParams = Type.Object({
 				message: Type.String({ description: "Tailored message for this member." }),
 			}),
 			{
-				description: "Batch dispatch distinct messages to multiple members in a single call.",
+				description: "For post: batch dispatch distinct messages to multiple members in a single call.",
 			},
 		),
 	),
-});
-
-const BoardReadParams = Type.Object({
 	since_seq: Type.Optional(
 		Type.Number({
-			description: "Return only board posts with seq > since_seq (default 0).",
+			description: "For read: return only board posts with seq > since_seq (default 0).",
 		}),
 	),
 	limit: Type.Optional(
 		Type.Number({
-			description: "Maximum number of recent board posts to return (default 50).",
+			description: "For read: maximum number of recent board posts to return (default 50).",
 		}),
 	),
 });
 
 export type SwarmToolInput = Static<typeof SwarmParams>;
-export type BoardPostToolInput = Static<typeof BoardPostParams>;
-export type BoardReadToolInput = Static<typeof BoardReadParams>;
+export type BoardToolInput = Static<typeof BoardParams>;
 
 export interface SwarmExtensionOptions extends SwarmManagerOptions {}
 
@@ -215,7 +212,7 @@ function buildCoordinatorContextMessage(title: string, swarmId: string): string 
 		"- When there are more tasks than safe parallel slots (e.g. heavy GPU/CPU work), pass `tasks` with `concurrency` to run a bounded worker pool: each worker pulls one task at a time with a fresh turn budget and notifies you when the pool finishes.",
 		"- Every `add` brief is posted publicly on the board; workers park at zero token cost when `waiting` and wake automatically when `@mentioned`. Workers that hit `max_turns`, error, or go idle silently automatically notify you.",
 		"- Use `swarm` with `action: 'inspect'` and `name` to view a worker's stop reason, last output, and recent transcript tail without guessing from disk.",
-		"- Use `board_post` with `@worker`/`@all`, or `messages: [{ to, message }]` to dispatch tailored instructions to multiple workers in one call.",
+		"- Use `board` (`action: 'post'`) with `@worker`/`@all`, or `messages: [{ to, message }]` to dispatch tailored instructions to multiple workers in one call.",
 		"- Board updates mentioning `@coordinator` arrive automatically as follow-up notifications; do not poll in a loop.",
 		"- Land and verify a worker's branch/changes before calling `swarm` with `action: 'kill'`; killed workers cannot be revived.",
 		"- When all work is verified and landed, summarize results clearly for the user.",
@@ -228,9 +225,11 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 		let activeBoardView: SwarmBoardView | undefined;
 		let lastInjectedContextKey: string | undefined;
 
+		const buildHostContext = (ctx: ExtensionContext) => createHostContextFromExtension(ctx, pi.getSettings());
+
 		const useCtx = (ctx: ExtensionContext): void => {
 			currentCtx = ctx;
-			manager.setHostContext(createHostContextFromExtension(ctx));
+			manager.setHostContext(buildHostContext(ctx));
 		};
 
 		const refreshStatus = (): void => {
@@ -343,14 +342,14 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 					"Use `swarm` for multi-part work that benefits from parallel specialized workers or independent verification on a shared message board.",
 					"When there are more tasks than safe parallel slots (e.g. heavy local compute), pass `tasks` with `concurrency` so a bounded pool pulls one task per slot with a fresh turn budget.",
 					"Give workers that edit files `workspace: 'share'` (pass `symlinkPaths` for gitignored deps like `.venv`/`node_modules`) and readers/verifiers `workspace: 'inherit'`. Always land/merge a worker's branch before calling `kill`.",
-					"Idle workers stay parked in `waiting` at zero token cost and wake automatically when `@mentioned` via `board_post`. Workers hitting `max_turns`, erroring, or stopping silently automatically notify `@coordinator`; use `inspect` to check their recent transcript rather than polling `status`.",
+					"Idle workers stay parked in `waiting` at zero token cost and wake automatically when `@mentioned` via `board` (`action: 'post'`). Workers hitting `max_turns`, erroring, or stopping silently automatically notify `@coordinator`; use `inspect` to check their recent transcript rather than polling `status`.",
 				],
 				parameters: SwarmParams,
 				renderCall: (args, theme) => renderSwarmToolCall(args, theme),
 				renderResult: (result, renderOpts, theme) => renderSwarmToolResult(result, renderOpts, theme),
 				execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
 					useCtx(ctx);
-					const host = createHostContextFromExtension(ctx);
+					const host = buildHostContext(ctx);
 					try {
 						switch (params.action) {
 							case "title": {
@@ -508,75 +507,70 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 		);
 
 		pi.registerTool(
-			defineTool<typeof BoardPostParams, BoardPostToolDetails>({
-				name: "board_post",
-				label: "Board Post",
+			defineTool<typeof BoardParams, BoardToolDetails>({
+				name: "board",
+				label: "Board",
 				description:
-					"Post a message (or a batch of per-recipient `messages`) to the shared swarm board. Mention `@worker` or `@all` to wake waiting/stopped workers or deliver follow-ups to working ones.",
-				promptSnippet: "Post updates or batch-dispatch @mention instructions on the shared swarm board",
-				parameters: BoardPostParams,
-				renderCall: (args, theme) => renderBoardPostToolCall(args, theme),
-				renderResult: (result, renderOpts, theme) => renderBoardPostToolResult(result, renderOpts, theme),
+					"Post to or read from the shared swarm message board. Actions: `post` publishes a message (or a batch of per-recipient `messages`) and mentions `@worker` or `@all` to wake waiting/stopped workers or deliver follow-ups to working ones; `read` returns recent or historical board posts.",
+				promptSnippet: "Post updates, batch-dispatch @mentions, or read history on the shared swarm board",
+				parameters: BoardParams,
+				renderCall: (args, theme) => renderBoardToolCall(args, theme),
+				renderResult: (result, renderOpts, theme) => renderBoardToolResult(result, renderOpts, theme),
 				execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
 					useCtx(ctx);
 					try {
-						const host = createHostContextFromExtension(ctx);
-						if (!manager.hasSwarm()) {
-							await manager.ensureSwarm(host);
+						switch (params.action) {
+							case "post": {
+								const host = buildHostContext(ctx);
+								if (!manager.hasSwarm()) {
+									await manager.ensureSwarm(host);
+								}
+								if (params.messages && params.messages.length > 0) {
+									const { posts, woken } = manager.postBatchMessages(COORDINATOR_NAME, params.messages);
+									const wokeText =
+										woken.length > 0
+											? ` Woke: ${woken.map((w) => `@${w}`).join(", ")}.`
+											: " No members woken.";
+									const seqs = posts.map((p) => `#${p.seq}`).join(", ");
+									return {
+										content: [
+											{
+												type: "text",
+												text: `Posted ${posts.length} messages (${seqs}) to swarm board.${wokeText}`,
+											},
+										],
+										details: { action: "post", posts, post: posts[posts.length - 1], woken },
+									};
+								}
+								if (!params.message) {
+									throw new Error("Either 'message' or non-empty 'messages' is required for action 'post'");
+								}
+								const { post, woken } = manager.postMessage(COORDINATOR_NAME, params.message);
+								const wokeText =
+									woken.length > 0
+										? ` Woke: ${woken.map((w) => `@${w}`).join(", ")}.`
+										: " No members mentioned.";
+								return {
+									content: [{ type: "text", text: `Posted #${post.seq} to swarm board.${wokeText}` }],
+									details: { action: "post", post, woken },
+								};
+							}
+							case "read": {
+								const { posts, totalPosts } = manager.readBoard(params.since_seq ?? 0, params.limit ?? 50);
+								return {
+									content: [{ type: "text", text: formatBoardPosts(posts) }],
+									details: { action: "read", posts, totalPosts },
+								};
+							}
 						}
-						if (params.messages && params.messages.length > 0) {
-							const { posts, woken } = manager.postBatchMessages(COORDINATOR_NAME, params.messages);
-							const wokeText =
-								woken.length > 0 ? ` Woke: ${woken.map((w) => `@${w}`).join(", ")}.` : " No members woken.";
-							const seqs = posts.map((p) => `#${p.seq}`).join(", ");
-							return {
-								content: [
-									{
-										type: "text",
-										text: `Posted ${posts.length} messages (${seqs}) to swarm board.${wokeText}`,
-									},
-								],
-								details: { posts, post: posts[posts.length - 1], woken },
-							};
-						}
-						if (!params.message) {
-							throw new Error("Either 'message' or non-empty 'messages' is required for board_post");
-						}
-						const { post, woken } = manager.postMessage(COORDINATOR_NAME, params.message);
-						const wokeText =
-							woken.length > 0 ? ` Woke: ${woken.map((w) => `@${w}`).join(", ")}.` : " No members mentioned.";
-						return {
-							content: [{ type: "text", text: `Posted #${post.seq} to swarm board.${wokeText}` }],
-							details: { post, woken },
-						};
 					} catch (err) {
 						const message = err instanceof Error ? err.message : String(err);
 						return {
 							content: [{ type: "text", text: message }],
-							details: { error: message },
+							details: { action: params.action, error: message },
 							isError: true,
 						};
 					}
-				},
-			}),
-		);
-
-		pi.registerTool(
-			defineTool<typeof BoardReadParams, BoardReadToolDetails>({
-				name: "board_read",
-				label: "Board Read",
-				description: "Read messages from the shared swarm message board.",
-				promptSnippet: "Read recent or historical posts from the shared swarm board",
-				parameters: BoardReadParams,
-				renderCall: (args, theme) => renderBoardReadToolCall(args, theme),
-				renderResult: (result, renderOpts, theme) => renderBoardReadToolResult(result, renderOpts, theme),
-				execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
-					useCtx(ctx);
-					const { posts, totalPosts } = manager.readBoard(params.since_seq ?? 0, params.limit ?? 50);
-					return {
-						content: [{ type: "text", text: formatBoardPosts(posts) }],
-						details: { posts, totalPosts },
-					};
 				},
 			}),
 		);
@@ -676,7 +670,7 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 								ctx.ui.notify("Usage: /swarm title <name>", "warning");
 								return;
 							}
-							const snap = await manager.setTitle(COORDINATOR_NAME, title, createHostContextFromExtension(ctx));
+							const snap = await manager.setTitle(COORDINATOR_NAME, title, buildHostContext(ctx));
 							ctx.ui.notify(`Swarm title set to "${snap.title}".`, "info");
 							return;
 						}
@@ -690,7 +684,7 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 							const res = await manager.killWorker(
 								COORDINATOR_NAME,
 								{ name: target, force },
-								createHostContextFromExtension(ctx),
+								buildHostContext(ctx),
 							);
 							ctx.ui.notify(`Killed swarm worker @${res.target}.`, "info");
 							return;
@@ -698,7 +692,7 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 						default: {
 							// Start or activate swarm coordinator mode with the user's task.
 							const shortTitle = trimmed.length > 56 ? `${trimmed.slice(0, 53)}...` : trimmed;
-							await manager.ensureSwarm(createHostContextFromExtension(ctx), shortTitle);
+							await manager.ensureSwarm(buildHostContext(ctx), shortTitle);
 							refreshStatus();
 							pi.sendUserMessage(
 								`Start a swarm to accomplish the following goal. Act as the coordinator: break the work into clear parallel worker assignments with \`swarm\` (\`action: "add"\`, using \`workspace: "share"\` for concurrent editors and \`workspace: "inherit"\` for readers/verifiers), coordinate on the shared board, verify and land changes, and summarize the result.\n\nGoal:\n${trimmed}`,
@@ -721,7 +715,7 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 			lastInjectedContextKey = undefined;
 			const link = findLatestSwarmLink(ctx.sessionManager.getBranch());
 			if (link) {
-				manager.restoreFromLink(link, createHostContextFromExtension(ctx));
+				manager.restoreFromLink(link, buildHostContext(ctx));
 			}
 			refreshStatus();
 		};

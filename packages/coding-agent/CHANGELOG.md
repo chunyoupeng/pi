@@ -19,10 +19,13 @@
 - A running tool's status bullet blinks between dim and blank instead of alternating colors
 - Activity groups (`read`, `ls`, `grep`, `find`, shell) show one `└─` line for the latest call, replaced in place by the next call, instead of one line per call; a shell command's output tail stays under it until the turn ends, when the group folds into its summary header with `(ctrl+o to expand)` (with `collapseToolOutput` on); failed calls stay listed
 - `codemode` rows show nested tool call arguments as `key=value` pairs instead of JSON, and a returned object or array as indented `key: value` lines with multi-line strings shown as text instead of `\n` escapes; the script's time shows as `(0.4s)` after the `codemode` title instead of an `Elapsed`/`Took` line under the output
+- Automatic memory consolidation now starts after three idle hours without a random delay
 
 ### Fixed
 
 - Fixed activity groups replayed from a session with `collapseToolOutput` off showing their first call and its output, with a blinking bullet, instead of their newest call
+- Fixed edits made through `codemode` hiding their diffs; applied edits now stay visible in the terminal and desktop UI, including collapsed groups and scripts that fail after editing
+- Fixed `pi -p` printing nothing when an extension adds hidden tool results after the final reply
 
 ## [1.10.0] - 2026-12-11
 

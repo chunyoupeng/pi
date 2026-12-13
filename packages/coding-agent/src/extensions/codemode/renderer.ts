@@ -13,11 +13,14 @@ import type { ToolDefinition } from "../../core/extensions/types.ts";
 import {
 	formatToolDuration,
 	getTextOutput,
+	renderToolPath,
 	replaceTabs,
 	startToolTimer,
 	str,
 	toolTimerMs,
 } from "../../core/tools/render-utils.ts";
+import { formatDiffSummary } from "../../core/tools/renderers/edit.ts";
+import { renderDiff } from "../../modes/interactive/components/diff.ts";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
 import { CodeHighlighter, type Theme } from "../../modes/interactive/theme/theme.ts";
@@ -130,6 +133,25 @@ function outlineLines(value: object, indent: string): string[] {
 	return lines;
 }
 
+/** Applied edits stay visible even when the script and its tool list are collapsed. */
+export function renderCodemodeFileChanges(calls: readonly CodemodeNestedCall[], theme: Theme, cwd: string): Container {
+	const component = new Container();
+	for (const call of calls) {
+		for (const change of call.fileChanges ?? []) {
+			component.addChild(new Spacer(1));
+			component.addChild(
+				new Text(
+					`${renderToolPath(change.path, theme, cwd)}${theme.fg("dim", " · ")}${formatDiffSummary(change.diff, theme)}`,
+					0,
+					0,
+				),
+			);
+			component.addChild(new Text(renderDiff(change.diff, { filePath: change.path }), 0, 0));
+		}
+	}
+	return component;
+}
+
 export const codemodeRenderers: Pick<
 	ToolDefinition<any, CodemodeToolDetails | undefined>,
 	"renderCall" | "renderResult"
@@ -193,6 +215,8 @@ export const codemodeRenderers: Pick<
 			component.addChild(new Spacer(1));
 			component.addChild(new Text(lines.join("\n"), 0, 0));
 		}
+
+		component.addChild(renderCodemodeFileChanges(calls, theme, context.cwd));
 
 		// Drop the "Script completed\nWall time ...\nOutput:\n" header. Rejected input (invalid options)
 		// has no header.

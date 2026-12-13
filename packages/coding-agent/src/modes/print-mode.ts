@@ -144,7 +144,8 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 
 		if (mode === "text") {
 			const state = session.state;
-			const lastMessage = state.messages[state.messages.length - 1];
+			// Extensions can append hidden tool results after the final assistant reply.
+			const lastMessage = state.messages.findLast((message) => message.role !== "custom" || message.display);
 
 			if (lastMessage?.role === "assistant") {
 				const assistantMsg = lastMessage as AssistantMessage;

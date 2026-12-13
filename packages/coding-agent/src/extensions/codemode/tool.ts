@@ -115,6 +115,8 @@ export interface CodemodeNestedCall {
 	error?: string;
 	/** Cost in USD of a `models.*` call that reported usage. */
 	cost?: number;
+	/** Applied edits retained for display, independently of the script output. */
+	fileChanges?: { path: string; diff: string }[];
 }
 
 export interface CodemodeToolDetails {

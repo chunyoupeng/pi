@@ -21,7 +21,7 @@ import { createWriteToolDefinition } from "../src/core/tools/write.ts";
 import { renderBgToolResult } from "../src/extensions/bg-task/render.ts";
 import { renderGoalToolResult } from "../src/extensions/goal/render.ts";
 import { renderToolResult as renderMemoryToolResult } from "../src/extensions/memory/render.ts";
-import { renderBoardReadToolResult, renderSwarmToolResult } from "../src/extensions/swarm/render.ts";
+import { renderBoardToolResult, renderSwarmToolResult } from "../src/extensions/swarm/render.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -1105,7 +1105,7 @@ describe("ToolExecutionComponent parity", () => {
 		for (const component of [
 			renderMemoryToolResult(errorResult, { expanded: false }, theme),
 			renderSwarmToolResult(errorResult, { expanded: false }, theme),
-			renderBoardReadToolResult(errorResult, { expanded: false }, theme),
+			renderBoardToolResult(errorResult, { expanded: false }, theme),
 			renderBgToolResult(errorResult, { expanded: false }, theme),
 			renderGoalToolResult(errorResult, { expanded: false }, theme),
 		]) {

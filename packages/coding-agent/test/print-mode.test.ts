@@ -1,5 +1,7 @@
 import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CustomMessage } from "../src/core/messages.ts";
+import * as outputGuard from "../src/core/output-guard.ts";
 import type { SessionShutdownEvent } from "../src/index.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
 
@@ -13,7 +15,7 @@ type FakeExtensionRunner = {
 type FakeSession = {
 	sessionManager: { getHeader: () => object | undefined };
 	agent: { waitForIdle: () => Promise<void>; subscribe: ReturnType<typeof vi.fn> };
-	state: { messages: AssistantMessage[] };
+	state: { messages: (AssistantMessage | CustomMessage)[] };
 	extensionRunner: FakeExtensionRunner;
 	bindExtensions: ReturnType<typeof vi.fn>;
 	subscribe: ReturnType<typeof vi.fn>;
@@ -91,6 +93,25 @@ afterEach(() => {
 });
 
 describe("runPrintMode", () => {
+	it("prints the final reply when an extension appends hidden tool results", async () => {
+		const runtimeHost = createRuntimeHost(createAssistantMessage({ text: "done" }));
+		const write = vi.spyOn(outputGuard, "writeRawStdout").mockImplementation(() => {});
+		runtimeHost.session.state.messages.push({
+			role: "custom",
+			customType: "tool-results",
+			display: false,
+			content: "hidden results",
+			timestamp: Date.now(),
+		});
+
+		const exitCode = await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
+			mode: "text",
+		});
+
+		expect(exitCode).toBe(0);
+		expect(write).toHaveBeenCalledExactlyOnceWith("done\n");
+	});
+
 	it("emits session_shutdown in text mode", async () => {
 		const runtimeHost = createRuntimeHost(createAssistantMessage({ text: "done" }));
 		const { session } = runtimeHost;
