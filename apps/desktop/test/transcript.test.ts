@@ -136,13 +136,15 @@ describe("activity groups", () => {
 		assert.equal(tools[1]!.previewCollapsed, false);
 	});
 
-	it("groups consecutive codemode runs", () => {
+	it("folds finished codemode runs before agent_end without sealing the group", () => {
 		const transcript = new Transcript();
 		runCalls(transcript, [{ id: "a", name: "codemode", args: { code: "1" } }]);
 		runCalls(transcript, [{ id: "b", name: "codemode", args: { code: "2" } }]);
 		const groups = transcript.items.filter((item) => item.type === "codemode");
 		assert.equal(groups.length, 1);
 		assert.equal(groups[0]!.runs.length, 2);
+		assert.equal(groups[0]!.previewCollapsed, true);
+		assert.equal(groups[0]!.sealed, false);
 	});
 
 	it("ignores nested tool calls a tool made itself", () => {

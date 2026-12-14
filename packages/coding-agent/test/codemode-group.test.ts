@@ -401,7 +401,7 @@ describe("InteractiveMode consecutive codemode grouping", () => {
 		}
 	).renderSessionEntries;
 
-	it("keeps consecutive codemode calls unmerged during execution and collapses them into one summary after agent_end", async () => {
+	it("folds each finished codemode call immediately and keeps the next running script visible", async () => {
 		const ctx = createFakeInteractiveContext({ collapseToolOutput: true });
 
 		await handleEvent.call(ctx, { type: "agent_start" });
@@ -428,6 +428,11 @@ describe("InteractiveMode consecutive codemode grouping", () => {
 			isError: false,
 		});
 
+		const first = renderComponent(ctx.chatContainer);
+		expect(first).toContain("└─ read ×2 · bash ×1");
+		expect(first).not.toContain("CM_ONE");
+		expect(first).not.toContain("OUT_ONE");
+
 		// Turn 2: consecutive codemode (hidden thinking only) with read x2, edit x5
 		const msg2 = createAssistantMessage([
 			{ type: "thinking", thinking: "Step 2" },
@@ -443,6 +448,18 @@ describe("InteractiveMode consecutive codemode grouping", () => {
 			args: { code: "const CM_TWO = 2;" },
 		});
 		await handleEvent.call(ctx, {
+			type: "tool_execution_update",
+			toolCallId: "c2",
+			toolName: "codemode",
+			args: { code: "const CM_TWO = 2;" },
+			partialResult: makeCodemodeResult("", ["edit"]),
+		});
+		const running = renderComponent(ctx.chatContainer);
+		expect(running).toContain("└─ read ×2 · bash ×1");
+		expect(running).not.toContain("CM_ONE");
+		expect(running).not.toContain("2 runs");
+		expect(running).toContain("CM_TWO");
+		await handleEvent.call(ctx, {
 			type: "tool_execution_end",
 			toolCallId: "c2",
 			toolName: "codemode",
@@ -450,10 +467,11 @@ describe("InteractiveMode consecutive codemode grouping", () => {
 			isError: false,
 		});
 
-		// Before agent_end: not collapsed yet, so scripts/outputs are still shown normally
-		const liveChat = renderComponent(ctx.chatContainer);
-		expect(liveChat).toContain("CM_ONE");
-		expect(liveChat).toContain("CM_TWO");
+		const finished = renderComponent(ctx.chatContainer);
+		expect(finished).toContain("⏺ Codemode · 2 runs");
+		expect(finished).toContain("└─ read ×4 · bash ×1 · edit ×5");
+		expect(finished).not.toContain("CM_TWO");
+		expect(finished).not.toContain("OUT_TWO");
 
 		// Break continuity with bash, then another codemode
 		await handleEvent.call(ctx, {
@@ -499,6 +517,26 @@ describe("InteractiveMode consecutive codemode grouping", () => {
 		expect(expandedChat).toContain("CM_ONE");
 		expect(expandedChat).toContain("CM_TWO");
 		expect(expandedChat).toContain("CM_THREE");
+	});
+
+	it("keeps finished scripts visible when automatic collapsing is off", async () => {
+		const ctx = createFakeInteractiveContext({ collapseToolOutput: false });
+		await handleEvent.call(ctx, {
+			type: "tool_execution_start",
+			toolCallId: "c1",
+			toolName: "codemode",
+			args: { code: "return 42;" },
+		});
+		await handleEvent.call(ctx, {
+			type: "tool_execution_end",
+			toolCallId: "c1",
+			toolName: "codemode",
+			result: makeCodemodeResult("OUT_ONE", ["read"]),
+			isError: false,
+		});
+		const output = renderComponent(ctx.chatContainer);
+		expect(output).toContain("return 42;");
+		expect(output).toContain("OUT_ONE");
 	});
 
 	it("groups consecutive historical codemode calls on session replay only when collapsed", () => {

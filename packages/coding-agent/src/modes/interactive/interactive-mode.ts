@@ -672,7 +672,7 @@ function addToolCallToChat(
 	ui: TUI,
 	cwd: string,
 	expanded: boolean,
-	collapseReadGroups = false,
+	collapseToolOutput = false,
 ): ToolCallHandle {
 	if (isGroupableActivityTool(toolName, toolDefinition)) {
 		let group = findJoinableGroup(chatContainer, ReadGroupComponent);
@@ -687,7 +687,7 @@ function addToolCallToChat(
 		const readGroup = findJoinableGroup(chatContainer, ReadGroupComponent);
 		if (readGroup) {
 			readGroup.seal();
-			if (collapseReadGroups) {
+			if (collapseToolOutput) {
 				readGroup.setPreviewCollapsed(true);
 			}
 		}
@@ -695,11 +695,12 @@ function addToolCallToChat(
 		if (!group) {
 			group = new CodemodeGroupComponent(options, ui, cwd);
 			group.setExpanded(expanded);
+			group.setPreviewCollapsed(collapseToolOutput);
 			chatContainer.addChild(group);
 		}
 		return group.addCall(toolCallId, args, toolDefinition);
 	}
-	sealActiveToolGroups(chatContainer, { collapseReadGroups });
+	sealActiveToolGroups(chatContainer, { collapseReadGroups: collapseToolOutput });
 	const component = new ToolExecutionComponent(toolName, toolCallId, args, options, toolDefinition, ui, cwd);
 	component.setExpanded(expanded);
 	chatContainer.addChild(component);
@@ -6137,7 +6138,7 @@ export class InteractiveMode {
 							} else if (
 								(child instanceof ReadGroupComponent &&
 									(child.isSealed() || !child.isActiveInTurn(this.turnTools))) ||
-								(child instanceof CodemodeGroupComponent && !child.isActiveInTurn(this.turnTools))
+								child instanceof CodemodeGroupComponent
 							) {
 								child.setPreviewCollapsed(collapsed);
 							}

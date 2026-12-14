@@ -593,7 +593,8 @@ export class SettingsSelectorComponent extends Container {
 			{
 				id: "collapse-tool-output",
 				label: "Collapse tool output",
-				description: "Hide tool output previews (except edit) after a turn completes and when resuming a session",
+				description:
+					"Fold previews at turn end and on resume. Codemode folds after each script. Diffs stay visible.",
 				currentValue: config.collapseToolOutput ? "true" : "false",
 				values: ["true", "false"],
 			},

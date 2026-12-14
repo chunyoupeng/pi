@@ -21,40 +21,41 @@ export function CodemodeGroupView({
 	expanded: boolean;
 	onToggle: () => void;
 }): ReactNode {
-	const running = item.runs.some((run) => !run.result);
-	if (item.previewCollapsed && !expanded && !running) {
-		const failed = item.runs.some((run) => run.result?.isError);
-		return (
-			<div className="tool-block has-body">
-				<button type="button" className="tool-header" onClick={onToggle}>
-					<StatusBullet status={failed ? "error" : "done"} />
-					<span className="tool-title-line">
-						<span className="tool-title">Codemode</span>
-						{item.runs.length > 1 ? <span className="muted"> · {item.runs.length} runs</span> : null}
-					</span>
-					<span className="tool-chevron">
-						<ChevronRightIcon size={13} />
-					</span>
-				</button>
-				<div className="activity-rows">
-					<div className="activity-line">
-						<span className="branch dim">└─</span>
-						<span className="muted">{summary(item.runs)}</span>
-					</div>
-					<div className="activity-detail">
-						{item.runs.map((run) => (
-							<CodemodeDiffs key={run.id} calls={nestedCalls(run)} />
-						))}
-					</div>
-				</div>
-			</div>
-		);
-	}
+	const collapse = item.previewCollapsed && !expanded;
+	const finished = collapse ? item.runs.filter((run) => run.result) : [];
+	const failed = finished.some((run) => run.result?.isError);
 	return (
 		<>
-			{item.runs.map((run) => (
-				<CodemodeRun key={run.id} run={run} expanded={expanded} onToggle={onToggle} />
-			))}
+			{finished.length > 0 ? (
+				<div className="tool-block has-body">
+					<button type="button" className="tool-header" onClick={onToggle}>
+						<StatusBullet status={failed ? "error" : "done"} />
+						<span className="tool-title-line">
+							<span className="tool-title">Codemode</span>
+							{finished.length > 1 ? <span className="muted"> · {finished.length} runs</span> : null}
+						</span>
+						<span className="tool-chevron">
+							<ChevronRightIcon size={13} />
+						</span>
+					</button>
+					<div className="activity-rows">
+						<div className="activity-line">
+							<span className="branch dim">└─</span>
+							<span className="muted">{summary(finished)}</span>
+						</div>
+						<div className="activity-detail">
+							{finished.map((run) => (
+								<CodemodeDiffs key={run.id} calls={nestedCalls(run)} />
+							))}
+						</div>
+					</div>
+				</div>
+			) : null}
+			{item.runs.map((run) =>
+				collapse && run.result ? null : (
+					<CodemodeRun key={run.id} run={run} expanded={expanded} onToggle={onToggle} />
+				),
+			)}
 		</>
 	);
 }

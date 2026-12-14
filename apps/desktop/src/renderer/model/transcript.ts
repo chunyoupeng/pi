@@ -485,6 +485,7 @@ export class Transcript {
 		if (!this.runs.has(id)) this.addToolCall(id, name, toArgs(args), true);
 		const { run, item } = this.runs.get(id)!;
 		update(run);
+		if (item.type === "codemode" && run.result) item.previewCollapsed = this.collapseFinished;
 		item.rev++;
 		this.turnItems.add(item);
 	}

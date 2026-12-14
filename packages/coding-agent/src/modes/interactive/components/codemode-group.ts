@@ -33,16 +33,13 @@ function formatDuration(ms: number): string {
 }
 
 interface CodemodeGroupEntry {
-	readonly toolCallId: string;
 	readonly component: ToolExecutionComponent;
-	isPartial: boolean;
-	result?: ToolExecutionResult;
+	finalResult?: ToolExecutionResult;
 }
 
 /**
- * Groups consecutive `codemode` tool calls so that when tool output previews are collapsed
- * (e.g. after turn end or on session reload), the entire consecutive run renders as a compact
- * header + `└─` detail line summarizing aggregated nested tool counts and total duration:
+ * With preview folding enabled, each finished script immediately joins the summary of
+ * consecutive `codemode` calls. Running scripts stay visible below it:
  *
  * ```
  * ⏺ Codemode · 4 runs
@@ -58,11 +55,9 @@ export class CodemodeGroupComponent extends Container {
 	private readonly summaryGutter: Gutter;
 	private readonly detailsGutter: Gutter;
 	private readonly summaryRegion: MouseRegion;
-	private readonly childrenContainer: Container;
 	private readonly ui: TUI;
 	private readonly cwd: string;
 	private readonly entries: CodemodeGroupEntry[] = [];
-	private readonly handles: ToolCallHandle[] = [];
 	private expanded = false;
 	private hovered = false;
 	private previewCollapsed = false;
@@ -104,7 +99,6 @@ export class CodemodeGroupComponent extends Container {
 			this.ui.requestRender();
 			return { handled: true };
 		});
-		this.childrenContainer = new Container();
 	}
 
 	addCall(toolCallId: string, args: unknown, toolDefinition: ToolRenderers | undefined): ToolCallHandle {
@@ -122,17 +116,12 @@ export class CodemodeGroupComponent extends Container {
 			this.cwd,
 		);
 		component.setExpanded(this.expanded);
-		component.setPreviewCollapsed(this.previewCollapsed);
 
-		const entry: CodemodeGroupEntry = {
-			toolCallId,
-			component,
-			isPartial: true,
-		};
+		const entry: CodemodeGroupEntry = { component };
 		this.entries.push(entry);
-		this.childrenContainer.addChild(component);
+		this.updateDisplay();
 
-		const handle: ToolCallHandle = {
+		return {
 			getToolName: () => "codemode",
 			updateArgs: (nextArgs) => {
 				component.updateArgs(nextArgs);
@@ -144,10 +133,11 @@ export class CodemodeGroupComponent extends Container {
 				component.setArgsComplete();
 			},
 			updateResult: (result, isPartial = false) => {
-				entry.result = result;
-				entry.isPartial = isPartial;
 				component.updateResult(result, isPartial);
-				this.updateDisplay();
+				if (!isPartial) {
+					entry.finalResult = result;
+					this.updateDisplay();
+				}
 			},
 			setExpanded: (expanded) => {
 				this.setExpanded(expanded);
@@ -156,9 +146,6 @@ export class CodemodeGroupComponent extends Container {
 				this.setPreviewCollapsed(collapsed);
 			},
 		};
-		this.handles.push(handle);
-		this.updateDisplay();
-		return handle;
 	}
 
 	seal(): void {
@@ -167,10 +154,6 @@ export class CodemodeGroupComponent extends Container {
 
 	isSealed(): boolean {
 		return this.sealed;
-	}
-
-	isActiveInTurn(turnTools: ReadonlySet<ToolCallHandle>): boolean {
-		return this.handles.some((handle) => turnTools.has(handle));
 	}
 
 	setExpanded(expanded: boolean): void {
@@ -186,9 +169,6 @@ export class CodemodeGroupComponent extends Container {
 	setPreviewCollapsed(collapsed: boolean): void {
 		if (this.previewCollapsed === collapsed) return;
 		this.previewCollapsed = collapsed;
-		for (const entry of this.entries) {
-			entry.component.setPreviewCollapsed(collapsed);
-		}
 		this.updateDisplay();
 	}
 
@@ -229,7 +209,7 @@ export class CodemodeGroupComponent extends Container {
 
 	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
 		// When expanded from the collapsed summary state, a left-click collapses the whole group back.
-		if (!this.isCollapsedSummary() && this.previewCollapsed && this.expanded) {
+		if (this.previewCollapsed && this.expanded) {
 			if (event.type === "click" && event.button === "left") {
 				this.setExpanded(false);
 				this.ui.requestRender();
@@ -248,41 +228,33 @@ export class CodemodeGroupComponent extends Container {
 		return super.handleMouse(event);
 	}
 
-	private isInProgress(): boolean {
-		return this.entries.some((entry) => !entry.result || entry.isPartial);
-	}
-
-	private isCollapsedSummary(): boolean {
-		return this.previewCollapsed && !this.expanded && this.entries.length > 0 && !this.isInProgress();
-	}
-
 	private renderStatusBullet(): string {
-		const hasError = this.entries.some((entry) => entry.result?.isError);
+		const hasError = this.entries.some((entry) => entry.finalResult?.isError);
 		return theme.fg(hasError ? "error" : "success", STATUS_BULLET);
 	}
 
-	private formatSummaryHeader(): string {
+	private formatSummaryHeader(count: number): string {
 		const title = theme.fg("toolTitle", theme.bold("Codemode"));
-		if (this.entries.length > 1) {
-			return `${title} ${theme.fg(this.hovered ? "muted" : "dim", "·")} ${theme.fg(this.hovered ? "text" : "muted", `${this.entries.length} runs`)}`;
+		if (count > 1) {
+			return `${title} ${theme.fg(this.hovered ? "muted" : "dim", "·")} ${theme.fg(this.hovered ? "text" : "muted", `${count} runs`)}`;
 		}
 		return title;
 	}
 
-	private formatSummaryDetails(): string | undefined {
+	private formatSummaryDetails(results: ToolExecutionResult[]): string | undefined {
 		const counts = new Map<string, number>();
 		let failedNestedCalls = 0;
 		let failedScripts = 0;
 		let totalDurationMs = 0;
 		let hasDuration = false;
 
-		for (const entry of this.entries) {
-			if (entry.result?.isError) failedScripts++;
-			if (entry.result?.durationMs !== undefined) {
-				totalDurationMs += entry.result.durationMs;
+		for (const result of results) {
+			if (result.isError) failedScripts++;
+			if (result.durationMs !== undefined) {
+				totalDurationMs += result.durationMs;
 				hasDuration = true;
 			}
-			const calls = (entry.result?.details as CodemodeToolDetails | undefined)?.calls;
+			const calls = (result.details as CodemodeToolDetails | undefined)?.calls;
 			if (!calls) continue;
 			for (const call of calls) {
 				counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
@@ -308,15 +280,17 @@ export class CodemodeGroupComponent extends Container {
 
 	private updateDisplay(): void {
 		this.clear();
-		if (this.entries.length === 0) return;
-
-		if (this.isCollapsedSummary()) {
+		const collapse = this.previewCollapsed && !this.expanded;
+		const finished = collapse
+			? this.entries.map((entry) => entry.finalResult).filter((result) => result !== undefined)
+			: [];
+		if (finished.length > 0) {
 			this.summaryBox.setBgFn(undefined);
 			this.summaryBox.setPaddingX(this.outputPad);
 			this.summaryBox.clear();
-			this.summaryGutter.setChild(new Text(this.formatSummaryHeader(), 0, 0));
+			this.summaryGutter.setChild(new Text(this.formatSummaryHeader(finished.length), 0, 0));
 			this.summaryBox.addChild(this.summaryGutter);
-			const details = this.formatSummaryDetails();
+			const details = this.formatSummaryDetails(finished);
 			if (details) {
 				this.detailsGutter.setChild(new Text(details, 0, 0));
 				this.summaryBox.addChild(this.detailsGutter);
@@ -324,7 +298,7 @@ export class CodemodeGroupComponent extends Container {
 			const changes = new Gutter({ width: CALL_GUTTER_WIDTH, marker: () => "" });
 			changes.setChild(
 				renderCodemodeFileChanges(
-					this.entries.flatMap((entry) => (entry.result?.details as CodemodeToolDetails | undefined)?.calls ?? []),
+					finished.flatMap((result) => (result.details as CodemodeToolDetails | undefined)?.calls ?? []),
 					theme,
 					this.cwd,
 				),
@@ -332,8 +306,9 @@ export class CodemodeGroupComponent extends Container {
 			this.summaryBox.addChild(changes);
 			this.addChild(this.summarySpacer);
 			this.addChild(this.summaryRegion);
-		} else {
-			this.addChild(this.childrenContainer);
+		}
+		for (const entry of this.entries) {
+			if (!collapse || !entry.finalResult) this.addChild(entry.component);
 		}
 	}
 }
