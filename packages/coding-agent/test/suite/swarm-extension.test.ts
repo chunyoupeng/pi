@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -578,6 +578,94 @@ describe("SwarmManager orchestration, ACLs, concurrency, and revival", () => {
 		expect(coordNotifs).toHaveLength(2);
 		expect(coordNotifs[1]!.some((p) => p.body.includes("Task pool 'img' completed: 4/4 done"))).toBe(true);
 		expect(formatSwarmStatus(manager.getSnapshot()!)).toContain("4/4 done");
+
+		await manager.dispose();
+	});
+
+	it("serializes concurrent title + addWorkers calls into a single swarm without overwriting manifest", async () => {
+		const { host, storageRoot } = await createTestHost();
+		const { factory, workers } = createFakeWorkerFactory();
+		let resolveGitRootCalls = 0;
+
+		const manager = new SwarmManager({
+			storageRoot,
+			workerFactory: factory,
+			debounceMs: 0,
+			workspaceOps: {
+				...defaultSwarmWorkspaceOps,
+				resolveGitRoot: async (cwd) => {
+					resolveGitRootCalls++;
+					await new Promise((r) => setTimeout(r, 15));
+					return cwd;
+				},
+				provision: async (input) => {
+					await new Promise((r) => setTimeout(r, 5));
+					return { cwd: input.baseCwd };
+				},
+			},
+		});
+
+		const [titleSnap, r1, r2, r3] = await Promise.all([
+			manager.setTitle(COORDINATOR_NAME, "Alipay Model Viz", host),
+			manager.addWorkers(COORDINATOR_NAME, { name: "researcher", brief: "Extract schema" }, host),
+			manager.addWorkers(COORDINATOR_NAME, { name: "designer", brief: "Build HTML" }, host),
+			manager.addWorkers(COORDINATOR_NAME, { name: "verifier", brief: "Verify HTML" }, host),
+		]);
+
+		expect(resolveGitRootCalls).toBe(1);
+		expect(readdirSync(storageRoot)).toHaveLength(1);
+		expect(r1.snapshot.id).toBe(titleSnap.id);
+		expect(r2.snapshot.id).toBe(titleSnap.id);
+		expect(r3.snapshot.id).toBe(titleSnap.id);
+
+		const snap = manager.getSnapshot()!;
+		expect(snap.title).toBe("Alipay Model Viz");
+		expect(snap.members.map((m) => m.name).sort()).toEqual(["coordinator", "designer", "researcher", "verifier"]);
+
+		// Finish initial brief turns so workers wait, then verify @researcher mention still resolves and wakes it.
+		workers.get("researcher")![0]!.finish();
+		workers.get("designer")![0]!.finish();
+		workers.get("verifier")![0]!.finish();
+
+		const kickoff = manager.postMessage(COORDINATOR_NAME, "@researcher kickoff now");
+		expect(kickoff.post.mentions).toEqual(["researcher"]);
+		expect(kickoff.woken).toEqual(["researcher"]);
+		await new Promise((r) => setTimeout(r, 10));
+		expect(workers.get("researcher")![0]!.running).toBe(true);
+
+		await manager.dispose();
+	});
+
+	it("rejects concurrent duplicate worker names without provisioning twice", async () => {
+		const { host, storageRoot } = await createTestHost();
+		const { factory } = createFakeWorkerFactory();
+		let provisionCalls = 0;
+
+		const manager = new SwarmManager({
+			storageRoot,
+			workerFactory: factory,
+			debounceMs: 0,
+			workspaceOps: {
+				...defaultSwarmWorkspaceOps,
+				resolveGitRoot: async (cwd) => cwd,
+				provision: async (input) => {
+					provisionCalls++;
+					await new Promise((r) => setTimeout(r, 10));
+					return { cwd: input.baseCwd };
+				},
+			},
+		});
+
+		const results = await Promise.allSettled([
+			manager.addWorkers(COORDINATOR_NAME, { name: "dup", brief: "first" }, host),
+			manager.addWorkers(COORDINATOR_NAME, { name: "dup", brief: "second" }, host),
+		]);
+
+		expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+		const rejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+		expect(rejected?.reason?.message).toMatch(/already exists/);
+		expect(provisionCalls).toBe(1);
+		expect(readdirSync(storageRoot)).toHaveLength(1);
 
 		await manager.dispose();
 	});
