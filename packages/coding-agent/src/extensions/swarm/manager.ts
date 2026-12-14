@@ -218,6 +218,7 @@ export class SwarmManager {
 	private coordinatorTimer: NodeJS.Timeout | undefined;
 	private readonly slotQueue: Array<{ name: string; steer: boolean }> = [];
 	private readonly changeListeners = new Set<() => void>();
+	private mutationQueue: Promise<void> = Promise.resolve();
 	private disposed = false;
 
 	constructor(options: SwarmManagerOptions = {}) {
@@ -377,7 +378,20 @@ export class SwarmManager {
 		return `swarm: ${parts.join(", ")}`;
 	}
 
+	private runSerialized<T>(op: () => Promise<T>): Promise<T> {
+		const prev = this.mutationQueue;
+		let release!: () => void;
+		this.mutationQueue = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		return prev.then(op).finally(release);
+	}
+
 	async ensureSwarm(host: SwarmHostContext, title?: string): Promise<SwarmSnapshot> {
+		return this.runSerialized(() => this.ensureSwarmInternal(host, title));
+	}
+
+	private async ensureSwarmInternal(host: SwarmHostContext, title?: string): Promise<SwarmSnapshot> {
 		this.setHostContext(host);
 		if (this.manifest) {
 			if (!this.manifest.active) {
@@ -392,8 +406,8 @@ export class SwarmManager {
 
 		const now = this.now();
 		const id = `sw-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-		const swarmDir = this.store.ensureSwarmDir(id);
 		const repoRoot = await this.workspaceOps.resolveGitRoot(host.cwd);
+		const swarmDir = this.store.ensureSwarmDir(id);
 
 		const coordinator: SwarmMemberRecord = {
 			name: COORDINATOR_NAME,
@@ -461,6 +475,10 @@ export class SwarmManager {
 	}
 
 	async setTitle(actor: string, title: string, host: SwarmHostContext): Promise<SwarmSnapshot> {
+		return this.runSerialized(() => this.setTitleInternal(actor, title, host));
+	}
+
+	private async setTitleInternal(actor: string, title: string, host: SwarmHostContext): Promise<SwarmSnapshot> {
 		if (actor !== COORDINATOR_NAME) {
 			throw new Error("Only the coordinator can set the swarm title");
 		}
@@ -468,7 +486,7 @@ export class SwarmManager {
 		if (!trimmed) {
 			throw new Error("Parameter 'title' is required for action 'title'");
 		}
-		await this.ensureSwarm(host, trimmed);
+		await this.ensureSwarmInternal(host, trimmed);
 		this.manifest!.title = trimmed;
 		this.manifest!.revision++;
 		this.manifest!.updatedAt = this.now();
@@ -493,7 +511,15 @@ export class SwarmManager {
 	}
 
 	async addWorkers(actor: string, input: SwarmAddInput, host: SwarmHostContext): Promise<SwarmAddResult> {
-		await this.ensureSwarm(host);
+		return this.runSerialized(() => this.addWorkersInternal(actor, input, host));
+	}
+
+	private async addWorkersInternal(
+		actor: string,
+		input: SwarmAddInput,
+		host: SwarmHostContext,
+	): Promise<SwarmAddResult> {
+		await this.ensureSwarmInternal(host);
 		const manifest = this.manifest!;
 		const actorRecord = manifest.members[actor];
 		if (!actorRecord || actorRecord.state === "killed") {
@@ -714,7 +740,15 @@ export class SwarmManager {
 		input: SwarmModelSwitchInput,
 		host: SwarmHostContext,
 	): Promise<{ target: string; model: string; thinkingLevel: ThinkingLevel; snapshot: SwarmSnapshot }> {
-		await this.ensureSwarm(host);
+		return this.runSerialized(() => this.switchModelInternal(actor, input, host));
+	}
+
+	private async switchModelInternal(
+		actor: string,
+		input: SwarmModelSwitchInput,
+		host: SwarmHostContext,
+	): Promise<{ target: string; model: string; thinkingLevel: ThinkingLevel; snapshot: SwarmSnapshot }> {
+		await this.ensureSwarmInternal(host);
 		const manifest = this.manifest!;
 		const targetName = (input.name?.trim() || actor).replace(/^@/, "");
 		const target = manifest.members[targetName];
@@ -795,7 +829,15 @@ export class SwarmManager {
 		input: SwarmKillInput,
 		host: SwarmHostContext,
 	): Promise<{ target: string; snapshot: SwarmSnapshot }> {
-		await this.ensureSwarm(host);
+		return this.runSerialized(() => this.killWorkerInternal(actor, input, host));
+	}
+
+	private async killWorkerInternal(
+		actor: string,
+		input: SwarmKillInput,
+		host: SwarmHostContext,
+	): Promise<{ target: string; snapshot: SwarmSnapshot }> {
+		await this.ensureSwarmInternal(host);
 		const manifest = this.manifest!;
 		const targetName = input.name.trim().replace(/^@/, "");
 		if (!targetName || targetName === COORDINATOR_NAME) {
