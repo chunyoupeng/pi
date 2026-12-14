@@ -228,6 +228,7 @@ export class BgTaskManager {
 	private nextSeq = 1;
 	private disposed = false;
 	private pendingEvents: BgTaskEvent[] = [];
+	private turnActive = false;
 	private debounceTimer: NodeJS.Timeout | undefined;
 
 	private readonly onNotify: BgTaskManagerOptions["onNotify"];
@@ -768,9 +769,21 @@ export class BgTaskManager {
 		this.pendingEvents = this.pendingEvents.filter((ev) => !(ev.kind === "lease_expired" && ev.task.id === taskId));
 	}
 
+	beginTurn(): void {
+		this.turnActive = true;
+		clearTimeout(this.debounceTimer);
+		this.debounceTimer = undefined;
+	}
+
+	endTurn(): BgTaskEvent[] {
+		this.turnActive = false;
+		return this.takeEvents();
+	}
+
 	private enqueueEvent(event: BgTaskEvent): void {
 		if (this.disposed) return;
 		this.pendingEvents.push(event);
+		if (this.turnActive) return;
 		if (this.debounceMs <= 0) {
 			this.flushEvents();
 			return;
@@ -784,16 +797,19 @@ export class BgTaskManager {
 	}
 
 	private flushEvents(): void {
-		if (this.disposed || this.pendingEvents.length === 0) return;
+		const batch = this.takeEvents();
+		if (batch.length > 0) this.onNotify(batch);
+	}
+
+	private takeEvents(): BgTaskEvent[] {
+		if (this.pendingEvents.length === 0) return [];
 		const batch = this.pendingEvents.filter((ev) => {
 			if (ev.kind !== "lease_expired") return true;
 			const live = this.tasks.get(ev.task.id);
 			return live?.status === "lease_expired";
 		});
 		this.pendingEvents = [];
-		if (batch.length > 0) {
-			this.onNotify(batch);
-		}
+		return batch;
 	}
 
 	private commit(snapshot: BgTaskSnapshot): void {

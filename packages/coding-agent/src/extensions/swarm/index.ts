@@ -35,8 +35,10 @@ import {
 	SWARM_NOTIFICATION_TYPE,
 	SWARM_STATUS_KEY,
 	SWARM_WORKSPACES,
+	type SwarmBoardPost,
 	type SwarmLinkEntry,
 	type SwarmNotificationDetails,
+	type SwarmSnapshot,
 	type SwarmToolDetails,
 } from "./types.ts";
 
@@ -213,10 +215,19 @@ function buildCoordinatorContextMessage(title: string, swarmId: string): string 
 		"- Every `add` brief is posted publicly on the board; workers park at zero token cost when `waiting` and wake automatically when `@mentioned`. Workers that hit `max_turns`, error, or go idle silently automatically notify you.",
 		"- Use `swarm` with `action: 'inspect'` and `name` to view a worker's stop reason, last output, and recent transcript tail without guessing from disk.",
 		"- Use `board` (`action: 'post'`) with `@worker`/`@all`, or `messages: [{ to, message }]` to dispatch tailored instructions to multiple workers in one call.",
-		"- Board updates mentioning `@coordinator` arrive automatically as follow-up notifications; do not poll in a loop.",
+		"- Board updates mentioning `@coordinator` arrive automatically before your next response. Use them as context; do not poll or acknowledge each update.",
 		"- Land and verify a worker's branch/changes before calling `swarm` with `action: 'kill'`; killed workers cannot be revived.",
 		"- When all work is verified and landed, summarize results clearly for the user.",
 	].join("\n");
+}
+
+function coordinatorNotification(posts: SwarmBoardPost[], snapshot: SwarmSnapshot) {
+	return {
+		customType: SWARM_NOTIFICATION_TYPE,
+		content: formatCoordinatorNotification(posts, snapshot),
+		display: true,
+		details: { swarmId: snapshot.id, title: snapshot.title, posts } satisfies SwarmNotificationDetails,
+	};
 }
 
 export function createSwarmExtension(options?: SwarmExtensionOptions): ExtensionFactory {
@@ -247,19 +258,7 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 			},
 			onStateChange: refreshStatus,
 			onCoordinatorNotify: (posts, snapshot) => {
-				pi.sendMessage<SwarmNotificationDetails>(
-					{
-						customType: SWARM_NOTIFICATION_TYPE,
-						content: formatCoordinatorNotification(posts, snapshot),
-						display: true,
-						details: {
-							swarmId: snapshot.id,
-							title: snapshot.title,
-							posts,
-						},
-					},
-					{ triggerTurn: true, deliverAs: "followUp" },
-				);
+				pi.sendMessage(coordinatorNotification(posts, snapshot), { triggerTurn: true, deliverAs: "steer" });
 			},
 			onCoordinatorModelSwitch: async (model) => pi.setModel(model),
 			onCoordinatorThinkingLevelSwitch: (level) => pi.setThinkingLevel(level),
@@ -556,7 +555,10 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 								};
 							}
 							case "read": {
-								const { posts, totalPosts } = manager.readBoard(params.since_seq ?? 0, params.limit ?? 50);
+								const { posts, totalPosts } = manager.readCoordinatorBoard(
+									params.since_seq ?? 0,
+									params.limit ?? 50,
+								);
 								return {
 									content: [{ type: "text", text: formatBoardPosts(posts) }],
 									details: { action: "read", posts, totalPosts },
@@ -762,9 +764,20 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 			refreshStatus();
 		});
 
-		pi.on("turn_end", async (_event, ctx) => {
+		pi.on("turn_start", () => {
+			manager.beginCoordinatorTurn();
+		});
+
+		pi.on("turn_end", (event, ctx) => {
 			useCtx(ctx);
+			const posts = manager.endCoordinatorTurn();
 			refreshStatus();
+			if (posts.length === 0) return;
+			const message = coordinatorNotification(posts, manager.getSnapshot()!);
+			return {
+				entries: [...event.entries, { type: "custom_message", ...message }],
+				continue: event.outcome === "completed",
+			};
 		});
 
 		pi.on("agent_settled", async (_event, ctx) => {

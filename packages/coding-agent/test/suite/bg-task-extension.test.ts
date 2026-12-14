@@ -449,7 +449,7 @@ describe("bg-task built-in extension integration", () => {
 		]);
 	});
 
-	it("queues background notifications via followUp without steering/aborting an active foreground tool turn", async () => {
+	it("batches background notifications before the next request without skipping foreground tools", async () => {
 		let finishSlowTool!: () => void;
 		let markSlowEntered!: () => void;
 		const enteredPromise = new Promise<void>((resolve) => {
@@ -494,7 +494,7 @@ describe("bg-task built-in extension integration", () => {
 		);
 
 		harness.setResponses([
-			// Start a fast background timer (20ms), then call two sequential foreground tools
+			// Both timers fire in separate debounce windows during the same tool batch.
 			fauxAssistantMessage(
 				[
 					fauxToolCall("bg_task", {
@@ -502,29 +502,31 @@ describe("bg-task built-in extension integration", () => {
 						label: "Quick reminder",
 						delay_seconds: 0.02,
 					}),
+					fauxToolCall("bg_task", { action: "start", label: "Second reminder", delay_seconds: 0.035 }),
 					fauxToolCall("slow_fg", {}),
 					fauxToolCall("second_fg", {}),
 				],
 				{ stopReason: "toolUse" },
 			),
-			fauxAssistantMessage("Foreground tools finished."),
 			(context) => {
-				const allText = context.messages.map(getMessageText).join("\n");
-				expect(allText).toContain("[Scheduled timer triggered: bg-1 (run #1)]");
+				const batch = context.messages
+					.map(getMessageText)
+					.find((text) => text.includes("[Scheduled timer triggered: bg-1 (run #1)]"));
+				expect(batch).toContain("[Scheduled timer triggered: bg-2 (run #1)]");
+				expect(executionOrder).toEqual(["slow_fg:start", "slow_fg:end", "second_fg:ran"]);
 				return fauxAssistantMessage("Handled queued timer after foreground turn.");
 			},
 		]);
 
 		const promptPromise = harness.session.prompt("Start timer and run foreground tools");
 		await enteredPromise;
-		// Wait long enough for the 20ms background timer + 5ms debounce to fire while slow_fg is running
+		// Let both timers fire while slow_fg is running.
 		await new Promise((r) => setTimeout(r, 60));
 		finishSlowTool();
 		await promptPromise;
 		await waitForIdleTurnCount(harness, 1);
 
-		// Because deliverAs: "followUp" was used instead of default "steer", second_fg was NOT skipped!
-		expect(executionOrder).toEqual(["slow_fg:start", "slow_fg:end", "second_fg:ran"]);
+		expect(harness.faux.state.callCount).toBe(2);
 		expect(getAssistantTexts(harness)).toContain("Handled queued timer after foreground turn.");
 	});
 

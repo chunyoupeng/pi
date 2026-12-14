@@ -24,6 +24,7 @@ import {
 	BG_TASK_NOTIFICATION_TYPE,
 	BG_TASK_STATUS_KEY,
 	type BgNotificationDetails,
+	type BgTaskEvent,
 	type BgTaskSnapshot,
 	type BgTaskToolDetails,
 	DEFAULT_LEASE_SECONDS,
@@ -132,6 +133,15 @@ function showSingleTaskCommand(ctx: ExtensionCommandContext, task: BgTaskSnapsho
 	ctx.ui.notify(th ? renderThemedSingleTask(task, th) : formatSingleTaskReport(task), "info");
 }
 
+function taskNotification(events: BgTaskEvent[]) {
+	return {
+		customType: BG_TASK_NOTIFICATION_TYPE,
+		content: formatNotificationMessage(events),
+		display: true,
+		details: { events } satisfies BgNotificationDetails,
+	};
+}
+
 export function createBgTaskExtension(options?: BgTaskExtensionOptions): ExtensionFactory {
 	return function bgTaskExtension(pi: ExtensionAPI): void {
 		let currentCtx: ExtensionContext | undefined;
@@ -157,15 +167,7 @@ export function createBgTaskExtension(options?: BgTaskExtensionOptions): Extensi
 			},
 			onStateChange: refreshStatus,
 			onNotify: (events) => {
-				pi.sendMessage<BgNotificationDetails>(
-					{
-						customType: BG_TASK_NOTIFICATION_TYPE,
-						content: formatNotificationMessage(events),
-						display: true,
-						details: { events },
-					},
-					{ triggerTurn: true, deliverAs: "followUp" },
-				);
+				pi.sendMessage(taskNotification(events), { triggerTurn: true, deliverAs: "steer" });
 			},
 		});
 
@@ -422,9 +424,19 @@ export function createBgTaskExtension(options?: BgTaskExtensionOptions): Extensi
 			refreshStatus();
 		});
 
-		pi.on("turn_end", async (_event, ctx) => {
+		pi.on("turn_start", () => {
+			manager.beginTurn();
+		});
+
+		pi.on("turn_end", (event, ctx) => {
 			useCtx(ctx);
+			const events = manager.endTurn();
 			refreshStatus();
+			if (events.length === 0) return;
+			return {
+				entries: [...event.entries, { type: "custom_message", ...taskNotification(events) }],
+				continue: event.outcome === "completed",
+			};
 		});
 
 		pi.on("agent_settled", async (_event, ctx) => {

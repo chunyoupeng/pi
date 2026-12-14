@@ -237,6 +237,9 @@ export class SwarmManager {
 	private readonly postedThisWakeup = new Set<string>();
 	private readonly pendingWakeups = new Map<string, PendingWakeup>();
 	private coordinatorTimer: NodeJS.Timeout | undefined;
+	private coordinatorTurnActive = false;
+	private coordinatorNotificationPending = false;
+	private readonly coordinatorReads = new Set<number>();
 	private readonly slotQueue: Array<{ name: string; steer: boolean }> = [];
 	private readonly changeListeners = new Set<() => void>();
 	private mutationQueue: Promise<void> = Promise.resolve();
@@ -975,7 +978,11 @@ export class SwarmManager {
 
 		const authorRecord = this.manifest.members[author];
 		if (authorRecord) {
-			authorRecord.lastReadSeq = Math.max(authorRecord.lastReadSeq, post.seq);
+			// Posting a reply must not acknowledge other workers' still-pending updates.
+			if (author !== COORDINATOR_NAME || !this.coordinatorNotificationPending) {
+				authorRecord.lastReadSeq = post.seq;
+				if (author === COORDINATOR_NAME) this.coordinatorReads.clear();
+			}
 			authorRecord.updatedAt = post.timestamp;
 			if (post.kind === "post") {
 				this.postedThisWakeup.add(author);
@@ -1043,6 +1050,15 @@ export class SwarmManager {
 		return { posts: sliced, totalPosts: this.posts.length };
 	}
 
+	readCoordinatorBoard(sinceSeq: number, limit: number): { posts: SwarmBoardPost[]; totalPosts: number } {
+		const result = this.readBoard(sinceSeq, limit);
+		const cursor = this.manifest?.members[COORDINATOR_NAME]?.lastReadSeq ?? 0;
+		for (const post of result.posts) {
+			if (post.seq > cursor) this.coordinatorReads.add(post.seq);
+		}
+		return result;
+	}
+
 	stopAllWorkers(): number {
 		if (!this.manifest) return 0;
 		this.slotQueue.length = 0;
@@ -1097,10 +1113,10 @@ export class SwarmManager {
 
 	/** Reset runtime timers and handles (used on dispose or switching/restoring a branch). */
 	resetRuntimeState(): void {
-		if (this.coordinatorTimer) {
-			clearTimeout(this.coordinatorTimer);
-			this.coordinatorTimer = undefined;
-		}
+		clearTimeout(this.coordinatorTimer);
+		this.coordinatorTimer = undefined;
+		this.coordinatorNotificationPending = false;
+		this.coordinatorReads.clear();
 		for (const pending of this.pendingWakeups.values()) {
 			if (pending.timer) clearTimeout(pending.timer);
 		}
@@ -1134,38 +1150,48 @@ export class SwarmManager {
 		return count;
 	}
 
+	beginCoordinatorTurn(): void {
+		this.coordinatorTurnActive = true;
+		clearTimeout(this.coordinatorTimer);
+		this.coordinatorTimer = undefined;
+	}
+
+	endCoordinatorTurn(): SwarmBoardPost[] {
+		this.coordinatorTurnActive = false;
+		return this.takeCoordinatorPosts();
+	}
+
 	private scheduleCoordinatorNotification(immediate: boolean): void {
 		if (this.disposed) return;
+		this.coordinatorNotificationPending = true;
+		if (this.coordinatorTurnActive) return;
 		if (immediate || this.debounceMs <= 0) {
-			if (this.coordinatorTimer) {
-				clearTimeout(this.coordinatorTimer);
-				this.coordinatorTimer = undefined;
-			}
+			clearTimeout(this.coordinatorTimer);
 			this.flushCoordinatorNotifications();
-			return;
-		}
-		if (!this.coordinatorTimer) {
-			this.coordinatorTimer = setTimeout(() => {
-				this.coordinatorTimer = undefined;
-				this.flushCoordinatorNotifications();
-			}, this.debounceMs);
+		} else if (!this.coordinatorTimer) {
+			this.coordinatorTimer = setTimeout(() => this.flushCoordinatorNotifications(), this.debounceMs);
 		}
 	}
 
 	private flushCoordinatorNotifications(): void {
-		if (this.disposed || !this.manifest) return;
-		const coord = this.manifest.members[COORDINATOR_NAME];
-		if (!coord) return;
-		const unread = this.posts.filter((p) => p.seq > coord.lastReadSeq);
-		if (unread.length === 0) return;
-		coord.lastReadSeq = unread[unread.length - 1]!.seq;
+		this.coordinatorTimer = undefined;
+		const posts = this.takeCoordinatorPosts();
+		if (posts.length > 0) this.onCoordinatorNotify?.(posts, this.getSnapshot()!);
+	}
+
+	private takeCoordinatorPosts(): SwarmBoardPost[] {
+		if (!this.coordinatorNotificationPending || !this.manifest) return [];
+		this.coordinatorNotificationPending = false;
+		const coord = this.manifest.members[COORDINATOR_NAME]!;
+		const unread = this.posts.filter(
+			(p) => p.seq > coord.lastReadSeq && p.author !== COORDINATOR_NAME && !this.coordinatorReads.has(p.seq),
+		);
+		this.coordinatorReads.clear();
+		coord.lastReadSeq = this.manifest.nextSeq - 1;
 		coord.updatedAt = this.now();
 		this.store.saveManifest(this.manifest);
-		const snapshot = this.getSnapshot();
-		if (snapshot) {
-			this.onCoordinatorNotify?.(unread, snapshot);
-		}
 		this.notifyChange();
+		return unread;
 	}
 
 	private scheduleWorkerWakeup(name: string, steer: boolean, immediate: boolean): void {

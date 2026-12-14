@@ -863,10 +863,11 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 		// Route responses by inspecting whether the prompt is from the coordinator or the @builder worker!
 		let coordinatorStep = 0;
 		let workerStep = 0;
-		const router = (context: { messages: unknown[] }) => {
+		const router = async (context: { messages: unknown[] }) => {
 			const text = context.messages.map(getMessageText).join("\n");
 			const isBuilder = text.includes('You are swarm worker "@builder"');
 			if (isBuilder) {
+				await waitForSettledCount(harness, 1);
 				workerStep++;
 				if (workerStep === 1) {
 					return fauxAssistantMessage(
@@ -909,6 +910,68 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 			"Spawned @builder, waiting for its board update.",
 			"Coordinator received @builder completion.",
 		]);
+	});
+
+	it.each([0, 1])("batches unread posts before the next request after board.read(limit=%i)", async (limit) => {
+		const { factory, workers } = createFakeWorkerFactory();
+		const { harness } = await setup({}, { workerFactory: factory, debounceMs: 0 });
+		let request: string[] = [];
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("swarm", { action: "add", name: "builder", brief: "Build" }), {
+				stopReason: "toolUse",
+			}),
+			async () => {
+				const board = workers.get("builder")![0]!.input.swarmTools.find((tool) => tool.name === "board")!;
+				for (const message of ["first result", "second result", "latest result"]) {
+					await board.execute(message, { action: "post", message: `@coordinator ${message}` });
+				}
+				await board.execute("worker-read", { action: "read" });
+				return fauxAssistantMessage(fauxToolCall("board", { action: "read", limit }), { stopReason: "toolUse" });
+			},
+			(context) => {
+				request = context.messages.map(getMessageText);
+				return fauxAssistantMessage("All results processed.");
+			},
+		]);
+
+		await harness.session.prompt("Coordinate a build");
+		const notifications = request.filter((text) => text.startsWith("[Swarm board update:"));
+		expect(notifications).toHaveLength(limit);
+		if (limit === 1) {
+			expect(notifications[0]).toContain("first result");
+			expect(notifications[0]).toContain("second result");
+			expect(notifications[0]).not.toContain("latest result");
+		}
+		expect(request.join("\n").match(/latest result/g)).toHaveLength(1);
+		expect(harness.faux.state.callCount).toBe(3);
+	});
+
+	it("continues once for worker updates received during the coordinator's final response", async () => {
+		const { factory, workers } = createFakeWorkerFactory();
+		const { harness } = await setup({}, { workerFactory: factory, debounceMs: 60_000 });
+		let request: string[] = [];
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("swarm", { action: "add", name: "builder", brief: "Build" }), {
+				stopReason: "toolUse",
+			}),
+			async () => {
+				const board = workers.get("builder")![0]!.input.swarmTools.find((tool) => tool.name === "board")!;
+				await board.execute("first", { action: "post", message: "@coordinator Build finished." });
+				await board.execute("second", { action: "post", message: "@coordinator Tests passed." });
+				return fauxAssistantMessage("Waiting for results.");
+			},
+			(context) => {
+				request = context.messages.map(getMessageText);
+				return fauxAssistantMessage("Verified.");
+			},
+		]);
+
+		await harness.session.prompt("Coordinate a build");
+		const updates = request.filter((text) => text.startsWith("[Swarm board update:"));
+		expect(updates).toHaveLength(1);
+		expect(updates[0]).toContain("Build finished.");
+		expect(updates[0]).toContain("Tests passed.");
+		expect(harness.faux.state.callCount).toBe(3);
 	});
 
 	it("forks coordinator conversation history into a worker when fork='coordinator' is requested", async () => {
@@ -980,9 +1043,10 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 		let sawInspectResult = false;
 		let coordinatorStep = 0;
 
-		const router = (context: { messages: unknown[] }) => {
+		const router = async (context: { messages: unknown[] }) => {
 			const text = context.messages.map(getMessageText).join("\n");
 			if (text.includes('You are swarm worker "@runner"')) {
+				await waitForSettledCount(harness, 1);
 				// Return a toolCall so turn 1 finishes with finishTurn -> max_turns!
 				return fauxAssistantMessage([fauxToolCall("write", { path: "partial.txt", content: "step-1\n" })], {
 					stopReason: "toolUse",
