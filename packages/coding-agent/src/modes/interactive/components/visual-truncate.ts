@@ -131,6 +131,8 @@ export interface VisualLinePreviewOptions {
 	/** Styled text; may contain newlines. */
 	text: string;
 	maxVisualLines: number;
+	/** Wrap at this many columns even in wider terminals. */
+	maxWidth?: number;
 	/** Which visual lines to keep. The hint goes before kept end lines and after kept start lines. */
 	keep: "start" | "end";
 	/** Styled hint line for the given number of hidden visual lines. */
@@ -153,8 +155,8 @@ export class VisualLinePreview implements Component {
 
 	render(width: number): readonly string[] {
 		if (this.cachedLines === undefined || this.cachedWidth !== width) {
-			const { text, maxVisualLines, keep, formatHint } = this.options;
-			const preview = truncateToVisualLines(text, maxVisualLines, width, 0, keep);
+			const { text, maxVisualLines, maxWidth, keep, formatHint } = this.options;
+			const preview = truncateToVisualLines(text, maxVisualLines, Math.min(width, maxWidth ?? width), 0, keep);
 			const lines = preview.visualLines;
 			if (preview.skippedCount > 0) {
 				const hint = truncateToWidth(formatHint(preview.skippedCount), width, "...");

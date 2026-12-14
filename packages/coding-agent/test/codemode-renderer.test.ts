@@ -50,6 +50,26 @@ describe("codemode renderer", () => {
 	beforeAll(() => initTheme("dark"));
 	afterEach(() => vi.useRealTimers());
 
+	it("dims the script and caps its preview at two wrapped lines until expanded", () => {
+		const tui = { requestRender: () => {} } as unknown as TUI;
+		const code = `const a = 1;\n${"x".repeat(180)}\nreturn a;`;
+		const component = new ToolExecutionComponent("codemode", "call", { code }, {}, codemodeRenderers, tui, "/");
+		for (const width of [200, 60]) {
+			const preview = component.render(width).join("\n");
+			expect(preview).toContain(`${theme.getFgAnsi("dim")}const a = 1;`);
+			expect(preview).toContain(`${theme.getFgAnsi("dim")}xx`);
+			const text = stripVTControlCharacters(preview);
+			expect(text.match(/x{2,}/g)).toEqual(["x".repeat(Math.min(80, width - 4))]);
+			expect(text).toContain("more lines,");
+			expect(text).not.toContain("return a;");
+		}
+		component.setExpanded(true);
+		const expanded = stripVTControlCharacters(component.render(200).join("\n"));
+		expect(expanded).toContain("x".repeat(180));
+		expect(expanded).toContain("return a;");
+		expect(expanded).not.toContain("more lines,");
+	});
+
 	it("hides the script header and shows the output", () => {
 		const text = render({
 			content: [

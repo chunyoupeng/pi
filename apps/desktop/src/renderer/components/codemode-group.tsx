@@ -9,7 +9,7 @@ import { ChevronRightIcon } from "./icons.tsx";
 import { CodeLines } from "./markdown.tsx";
 import { OutputImages, OutputText, outputText, runStatus, StatusBullet, ToolBlock } from "./tool-block.tsx";
 
-const SCRIPT_PREVIEW_LINES = 6;
+const SCRIPT_PREVIEW_LINES = 2;
 const OUTPUT_PREVIEW_LINES = 5;
 
 export function CodemodeGroupView({
@@ -69,8 +69,7 @@ function CodemodeRun({
 	onToggle: () => void;
 }): ReactNode {
 	const code = typeof run.args.code === "string" ? run.args.code : "";
-	const lines = code.split("\n");
-	const shown = expanded ? lines : lines.slice(0, SCRIPT_PREVIEW_LINES);
+	const lines = expanded ? [] : code.trimEnd().split("\n");
 	const output = run.result ?? run.partial;
 	const text = outputText(output).trim();
 	const calls = nestedCalls(run);
@@ -85,9 +84,24 @@ function CodemodeRun({
 			}
 			onToggle={onToggle}
 		>
-			<CodeLines code={shown.join("\n")} language="javascript" />
-			{lines.length > shown.length ? (
-				<div className="more-hint">… {lines.length - shown.length} more lines</div>
+			{expanded ? (
+				<CodeLines code={code} language="javascript" />
+			) : (
+				<pre
+					className="tool-output dim"
+					style={{
+						maxWidth: "80ch",
+						display: "-webkit-box",
+						WebkitBoxOrient: "vertical",
+						WebkitLineClamp: SCRIPT_PREVIEW_LINES,
+						overflow: "hidden",
+					}}
+				>
+					{lines.slice(0, SCRIPT_PREVIEW_LINES).join("\n")}
+				</pre>
+			)}
+			{lines.length > SCRIPT_PREVIEW_LINES ? (
+				<div className="more-hint">… {lines.length - SCRIPT_PREVIEW_LINES} more lines</div>
 			) : null}
 			{calls.length > 0 ? (
 				<div className="muted">

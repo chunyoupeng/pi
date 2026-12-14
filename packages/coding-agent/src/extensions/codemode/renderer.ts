@@ -22,11 +22,11 @@ import {
 import { formatDiffSummary } from "../../core/tools/renderers/edit.ts";
 import { renderDiff } from "../../modes/interactive/components/diff.ts";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
-import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
+import { TOOL_CALL_HEADER_LINES, VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
 import { CodeHighlighter, type Theme } from "../../modes/interactive/theme/theme.ts";
 import type { CodemodeNestedCall, CodemodeToolDetails } from "./tool.ts";
 
-const CODE_PREVIEW_LINES = 10;
+const CODE_PREVIEW_WIDTH = 80;
 const CALL_PREVIEW_COUNT = 8;
 const OUTPUT_PREVIEW_LINES = 5;
 const COLLAPSED_ARGS_CHARS = 80;
@@ -175,21 +175,22 @@ export const codemodeRenderers: Pick<
 		}
 		component.addChild(new Text(title, 0, 0));
 		if (code && !context.previewCollapsed) {
-			const state = context.state as CodemodeRenderState;
-			state.scriptHighlighter ??= new CodeHighlighter();
-			const highlighted = state.scriptHighlighter
-				.highlight(replaceTabs(code.replace(/\r/g, "").trimEnd()), "javascript")
-				.join("\n");
-			component.addChild(
-				context.expanded
-					? new Text(highlighted, 0, 0)
-					: new VisualLinePreview({
-							text: highlighted,
-							maxVisualLines: CODE_PREVIEW_LINES,
-							keep: "start",
-							formatHint: (hidden) => expandHint(theme, hidden, "lines", context.hovered),
-						}),
-			);
+			const script = replaceTabs(code.replace(/\r/g, "").trimEnd());
+			if (context.expanded) {
+				const state = context.state as CodemodeRenderState;
+				state.scriptHighlighter ??= new CodeHighlighter();
+				component.addChild(new Text(state.scriptHighlighter.highlight(script, "javascript").join("\n"), 0, 0));
+			} else {
+				component.addChild(
+					new VisualLinePreview({
+						text: theme.fg("dim", script),
+						maxVisualLines: TOOL_CALL_HEADER_LINES,
+						maxWidth: CODE_PREVIEW_WIDTH,
+						keep: "start",
+						formatHint: (hidden) => expandHint(theme, hidden, "lines", context.hovered),
+					}),
+				);
+			}
 		}
 		return component;
 	},
