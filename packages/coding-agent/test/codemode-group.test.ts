@@ -329,6 +329,36 @@ describe("CodemodeGroupComponent", () => {
 		group.dispose();
 	});
 
+	it("keeps every applied diff while running, collapsed, and expanded after a script fails", () => {
+		const group = new CodemodeGroupComponent({ showImages: false }, createFakeTui(), "/repo");
+		const first = group.addCall("c1", { code: "FIRST_SCRIPT" }, codemodeRenderers);
+		const firstResult = makeCodemodeResult("FIRST_OUT", ["edit"]);
+		firstResult.details.calls[0]!.fileChanges = [{ path: "one.ts", diff: "-1 oldOne\n+1 newOne" }];
+		first.updateResult(firstResult, true);
+		expect(renderComponent(group)).toContain("+1 newOne");
+		first.updateResult(firstResult);
+
+		const second = group.addCall("c2", { code: "SECOND_SCRIPT" }, codemodeRenderers);
+		const secondResult = makeCodemodeResult("Script error: boom", ["edit"], { isError: true });
+		secondResult.details.calls[0]!.fileChanges = [{ path: "two.ts", diff: "-1 oldTwo\n+1 newTwo" }];
+		second.updateResult(secondResult);
+		group.setPreviewCollapsed(true);
+		for (const expanded of [false, true, false]) {
+			group.setExpanded(expanded);
+			const text = renderComponent(group);
+			expect(text.match(/\+1 newOne/g)).toHaveLength(1);
+			expect(text.match(/\+1 newTwo/g)).toHaveLength(1);
+			expect(text).toContain("one.ts");
+			expect(text).toContain("two.ts");
+			expect(text).toContain("Added 1 line, removed 1 line");
+			if (!expanded) {
+				expect(text).toContain("Codemode · 2 runs");
+				expect(text).not.toContain("FIRST_SCRIPT");
+			}
+		}
+		group.dispose();
+	});
+
 	it("shows bare Codemode for single script with no nested calls, run count + failure summary on error", () => {
 		const ui = createFakeTui();
 
@@ -505,6 +535,24 @@ describe("InteractiveMode consecutive codemode grouping", () => {
 		expect(uncollapsedOutput).toContain("H_ONE");
 		expect(uncollapsedOutput).toContain("H_TWO");
 		expect(uncollapsedOutput).toContain("H_THREE");
+	});
+
+	it("replays applied diffs from saved codemode details with previews collapsed", () => {
+		const result = createCodemodeToolResult("c1", "Script error: boom", ["edit"], true);
+		result.details!.calls[0]!.fileChanges = [{ path: "saved.ts", diff: "-1 before\n+1 after" }];
+		const entries = createEntries([
+			createAssistantMessage([
+				{ type: "toolCall", id: "c1", name: "codemode", arguments: { code: "HIDDEN_SCRIPT" } },
+			]),
+			result,
+		]);
+		const ctx = createFakeInteractiveContext({ collapseToolOutput: true });
+		renderSessionEntries.call(ctx, entries);
+		const text = renderComponent(ctx.chatContainer);
+		expect(text).toContain("saved.ts");
+		expect(text).toContain("-1 before");
+		expect(text).toContain("+1 after");
+		expect(text).not.toContain("HIDDEN_SCRIPT");
 	});
 
 	it("preserves custom extension codemode renderers via ToolExecutionComponent", async () => {

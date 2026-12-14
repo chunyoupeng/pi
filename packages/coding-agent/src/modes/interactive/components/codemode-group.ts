@@ -1,5 +1,6 @@
 import { Box, Container, MouseRegion, Spacer, Text, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { formatToolDuration } from "../../../core/tools/render-utils.ts";
+import { renderCodemodeFileChanges } from "../../../extensions/codemode/renderer.ts";
 import type { CodemodeToolDetails } from "../../../extensions/codemode/tool.ts";
 import { type ThemeColor, theme } from "../theme/theme.ts";
 import { Gutter } from "./gutter.ts";
@@ -320,6 +321,15 @@ export class CodemodeGroupComponent extends Container {
 				this.detailsGutter.setChild(new Text(details, 0, 0));
 				this.summaryBox.addChild(this.detailsGutter);
 			}
+			const changes = new Gutter({ width: CALL_GUTTER_WIDTH, marker: () => "" });
+			changes.setChild(
+				renderCodemodeFileChanges(
+					this.entries.flatMap((entry) => (entry.result?.details as CodemodeToolDetails | undefined)?.calls ?? []),
+					theme,
+					this.cwd,
+				),
+			);
+			this.summaryBox.addChild(changes);
 			this.addChild(this.summarySpacer);
 			this.addChild(this.summaryRegion);
 		} else {

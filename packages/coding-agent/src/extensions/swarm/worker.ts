@@ -1,7 +1,15 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Agent, type AgentMessage, type AgentTool, type ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import {
+	type Api,
+	type AssistantMessage,
+	isContextOverflow,
+	isRetryableAssistantError,
+	type Model,
+	type RetryPolicy,
+	retryDelayMs,
+} from "@earendil-works/pi-ai";
 import { convertToLlm } from "../../core/messages.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import {
@@ -10,6 +18,7 @@ import {
 	type SessionHeader,
 	SessionManager,
 } from "../../core/session-manager.ts";
+import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
 import { createTool, type ToolName } from "../../core/tools/index.ts";
 import {
 	addUsage,
@@ -25,6 +34,50 @@ import {
 
 const WORKER_CODING_TOOLS: readonly ToolName[] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const MAX_TRANSCRIPT_ITEMS = 80;
+const DEFAULT_WORKER_RETRY_POLICY: RetryPolicy = {
+	enabled: SETTINGS_DEFAULTS.retry.enabled,
+	maxRetries: SETTINGS_DEFAULTS.retry.maxRetries,
+	baseDelayMs: SETTINGS_DEFAULTS.retry.baseDelayMs,
+	maxAgentDelayMs: SETTINGS_DEFAULTS.retry.maxAgentDelayMs,
+};
+
+export interface SwarmWorkerProviderRetryOptions {
+	timeoutMs?: number;
+	maxRetries?: number;
+	maxRetryDelayMs?: number;
+}
+
+class RetrySleepAbortError extends Error {
+	constructor() {
+		super("Retry aborted");
+	}
+}
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+	if (ms <= 0) {
+		return signal.aborted ? Promise.reject(new RetrySleepAbortError()) : Promise.resolve();
+	}
+	return new Promise((resolve, reject) => {
+		if (signal.aborted) {
+			reject(new RetrySleepAbortError());
+			return;
+		}
+		const onAbort = () => {
+			clearTimeout(timeout);
+			reject(new RetrySleepAbortError());
+		};
+		const timeout = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
+function isRetryableWorkerError(message: AssistantMessage, contextWindow: number): boolean {
+	if (isContextOverflow(message, contextWindow)) return false;
+	return isRetryableAssistantError(message);
+}
 
 export interface SwarmForkSource {
 	sessionFile?: string;
@@ -60,6 +113,8 @@ export interface SwarmWorkerFactoryInput {
 	initialUsage?: SwarmMemberUsage;
 	swarmTools: AgentTool[];
 	maxTurnsPerWakeup?: number;
+	retryPolicy?: RetryPolicy;
+	providerRetry?: SwarmWorkerProviderRetryOptions;
 	onActivityChange: (activity: string | undefined) => void;
 	onUsageChange: (usage: SwarmMemberUsage) => void;
 	onIdle: (info: SwarmWorkerIdleInfo) => void;
@@ -82,14 +137,14 @@ function buildWorkerSystemPrompt(input: {
 		"",
 		"How the swarm message board works:",
 		"- All swarm members coordinate on a shared public message board using @mentions.",
-		"- Use `board_post` to post progress, handoffs, questions, or blockers to the board. Tag recipients with @name (for example `@coordinator`, `@" +
+		'- Use `board` (`action: "post"`) to post progress, handoffs, questions, or blockers to the board. Tag recipients with @name (for example `@coordinator`, `@' +
 			input.addedBy +
 			"`, or `@all`).",
-		"- Use `board_read` if you need to review earlier board history.",
+		'- Use `board` (`action: "read"`) if you need to review earlier board history.',
 		"- Use `swarm` to check `status`, list `models`, add helpers (`add`), switch your or your helpers' `model`, or `kill` helpers you added.",
 		"",
 		"Working rules:",
-		"- When you finish your assigned task or hit a blocker, post a concise summary with `board_post` mentioning @" +
+		'- When you finish your assigned task or hit a blocker, post a concise summary with `board` (`action: "post"`) mentioning @' +
 			input.addedBy +
 			(input.addedBy !== COORDINATOR_NAME ? ` (and @${COORDINATOR_NAME} when relevant)` : "") +
 			", then end your turn so you return to the idle `waiting` state.",
@@ -118,7 +173,9 @@ function summarizeToolActivity(toolName: string, args: unknown): string {
 	if ((toolName === "read" || toolName === "edit" || toolName === "write") && typeof rec.path === "string") {
 		return `${toolName}: ${rec.path}`;
 	}
-	if (toolName === "board_post") return "posting to board";
+	if (toolName === "board") {
+		return rec.action === "read" ? "reading board" : "posting to board";
+	}
 	if (toolName === "swarm" && typeof rec.action === "string") return `swarm ${rec.action}`;
 	return toolName;
 }
@@ -264,6 +321,8 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 
 	const restoredMessages: AgentMessage[] = restored.messages.filter((m) => m.role !== "system");
 	const maxTurns = input.maxTurnsPerWakeup ?? DEFAULT_MAX_TURNS_PER_WAKEUP;
+	const retryPolicy: RetryPolicy = input.retryPolicy ?? DEFAULT_WORKER_RETRY_POLICY;
+	const providerRetry = input.providerRetry;
 
 	let turnsThisWakeup = 0;
 	let hitMaxTurns = false;
@@ -273,6 +332,12 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 	let currentActivity: string | undefined;
 	let disposed = false;
 	let lastRunError: string | undefined;
+	const runState: { lastAssistantMessage: AssistantMessage | undefined } = { lastAssistantMessage: undefined };
+	let retryAttempt = 0;
+	let wakeupActive = false;
+	let activeWakeupId = 0;
+	let retryAbortController: AbortController | undefined;
+	const entryIdsByMessage = new WeakMap<AgentMessage, string>();
 	const transcript: SwarmTranscriptItem[] = [];
 
 	const pushTranscript = (kind: SwarmTranscriptItem["kind"], summary: string): void => {
@@ -300,7 +365,20 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 		},
 		convertToLlm,
 		sessionId: sessionManager.getSessionId(),
-		streamFn: (model, context, streamOptions) => input.modelRegistry.streamSimple(model, context, streamOptions),
+		maxRetryDelayMs: providerRetry?.maxRetryDelayMs,
+		streamFn: (model, context, streamOptions) =>
+			input.modelRegistry.streamSimple(model, context, {
+				...streamOptions,
+				...(providerRetry?.timeoutMs !== undefined
+					? { timeoutMs: streamOptions?.timeoutMs ?? providerRetry.timeoutMs }
+					: {}),
+				...(providerRetry?.maxRetries !== undefined
+					? { maxRetries: streamOptions?.maxRetries ?? providerRetry.maxRetries }
+					: {}),
+				...(providerRetry?.maxRetryDelayMs !== undefined
+					? { maxRetryDelayMs: streamOptions?.maxRetryDelayMs ?? providerRetry.maxRetryDelayMs }
+					: {}),
+			}),
 		finishTurn: () => {
 			if (turnsThisWakeup >= maxTurns) {
 				hitMaxTurns = true;
@@ -309,6 +387,37 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 			return undefined;
 		},
 	});
+
+	const omitFailedAttempt = (message: AssistantMessage): void => {
+		const toolCallIds = new Set(message.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : [])));
+		const currentMessages = agent.state.messages;
+		const index = currentMessages.indexOf(message);
+		const toRemove = new Set<AgentMessage>([message]);
+		if (index >= 0) {
+			for (let i = index + 1; i < currentMessages.length; i++) {
+				const candidate = currentMessages[i]!;
+				if (candidate.role === "assistant") break;
+				if (candidate.role === "toolResult" && toolCallIds.has(candidate.toolCallId)) {
+					toRemove.add(candidate);
+				}
+			}
+			agent.state.messages = currentMessages.filter((m) => !toRemove.has(m));
+		}
+		for (const target of toRemove) {
+			const entryId = entryIdsByMessage.get(target);
+			if (entryId) {
+				sessionManager.appendContextEdit(entryId, null);
+			}
+		}
+	};
+
+	const canContinueFromCurrentMessages = (): boolean => {
+		const messages = agent.state.messages;
+		const last = messages[messages.length - 1];
+		if (!last || messages.every((m) => m.role === "system")) return false;
+		if (last.role === "assistant") return agent.hasQueuedMessages();
+		return true;
+	};
 
 	if (restoredMessages.length === 0 || !input.existingSessionFile) {
 		if (
@@ -345,10 +454,12 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 			case "message_end": {
 				const msg = event.message;
 				if (msg.role === "user" || msg.role === "assistant" || msg.role === "toolResult") {
-					sessionManager.appendMessage(msg);
+					const entryId = sessionManager.appendMessage(msg);
+					entryIdsByMessage.set(msg, entryId);
 				}
 				if (msg.role === "assistant") {
 					const assistant = msg as AssistantMessage;
+					runState.lastAssistantMessage = assistant;
 					const text = extractAssistantText(assistant);
 					if (text) {
 						lastAssistantText = text.length > 300 ? `${text.slice(0, 297)}...` : text;
@@ -359,6 +470,10 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 						pushTranscript("error", lastRunError);
 					} else if (assistant.stopReason === "aborted") {
 						wasAborted = true;
+						retryAttempt = 0;
+					} else {
+						retryAttempt = 0;
+						lastRunError = undefined;
 					}
 					usage = addUsage(usage, {
 						turns: 1,
@@ -372,31 +487,132 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 				}
 				break;
 			}
-			case "agent_end": {
-				setActivity(undefined);
-				const error = lastRunError;
-				const reason: SwarmStopReason = error
-					? "error"
-					: wasAborted
-						? "aborted"
-						: hitMaxTurns
-							? "max_turns"
-							: "idle";
-				const idleInfo: SwarmWorkerIdleInfo = {
-					reason,
-					turnsUsed: turnsThisWakeup,
-					maxTurns,
-					lastOutput: lastAssistantText,
-					error,
-				};
-				lastRunError = undefined;
-				hitMaxTurns = false;
-				wasAborted = false;
-				input.onIdle(idleInfo);
-				break;
-			}
 		}
 	});
+
+	const getRetryableFailure = (): AssistantMessage | undefined => {
+		const candidate = runState.lastAssistantMessage;
+		if (!candidate || candidate.stopReason !== "error") return undefined;
+		if (!retryPolicy.enabled || retryAttempt >= retryPolicy.maxRetries) return undefined;
+		if (!isRetryableWorkerError(candidate, agent.state.model.contextWindow ?? 0)) return undefined;
+		return candidate;
+	};
+
+	const runWakeup = async (initialText: string): Promise<void> => {
+		const wakeupId = ++activeWakeupId;
+		wakeupActive = true;
+		turnsThisWakeup = 0;
+		hitMaxTurns = false;
+		wasAborted = false;
+		lastAssistantText = undefined;
+		lastRunError = undefined;
+		runState.lastAssistantMessage = undefined;
+		retryAttempt = 0;
+		setActivity("starting...");
+
+		try {
+			await agent.prompt(initialText);
+
+			while (!disposed && !wasAborted) {
+				const failed = getRetryableFailure();
+				if (!failed) break;
+
+				retryAttempt++;
+				const delayMs = retryDelayMs(retryPolicy, retryAttempt);
+				const delaySec = Math.max(0, Math.round(delayMs / 100) / 10);
+				const retrySummary = failed.errorMessage ?? "Provider request failed";
+				setActivity(`retrying ${retryAttempt}/${retryPolicy.maxRetries} in ${delaySec}s...`);
+				pushTranscript(
+					"text",
+					`Retrying (${retryAttempt}/${retryPolicy.maxRetries}) in ${delaySec}s: ${retrySummary}`,
+				);
+
+				omitFailedAttempt(failed);
+				if (turnsThisWakeup > 0) turnsThisWakeup--;
+				hitMaxTurns = false;
+				lastRunError = undefined;
+				runState.lastAssistantMessage = undefined;
+
+				if (!canContinueFromCurrentMessages()) {
+					lastRunError = retrySummary;
+					break;
+				}
+
+				const sleepController = new AbortController();
+				retryAbortController = sleepController;
+				try {
+					await abortableSleep(delayMs, sleepController.signal);
+				} catch (err) {
+					if (err instanceof RetrySleepAbortError) {
+						wasAborted = true;
+						break;
+					}
+					throw err;
+				} finally {
+					if (retryAbortController === sleepController) {
+						retryAbortController = undefined;
+					}
+				}
+
+				if (disposed || wasAborted) break;
+
+				setActivity("thinking...");
+				await agent.continue();
+			}
+
+			if (disposed) {
+				if (activeWakeupId === wakeupId) wakeupActive = false;
+				return;
+			}
+
+			const error = wasAborted ? undefined : lastRunError;
+			const reason: SwarmStopReason = error ? "error" : wasAborted ? "aborted" : hitMaxTurns ? "max_turns" : "idle";
+			const idleInfo: SwarmWorkerIdleInfo = {
+				reason,
+				turnsUsed: turnsThisWakeup,
+				maxTurns,
+				lastOutput: lastAssistantText,
+				error,
+			};
+
+			// Clear running state before invoking onIdle so synchronous re-delivery
+			// (e.g. pulling the next task in a worker pool) starts a fresh wakeup.
+			if (activeWakeupId === wakeupId) {
+				wakeupActive = false;
+				retryAbortController = undefined;
+				lastRunError = undefined;
+				runState.lastAssistantMessage = undefined;
+				hitMaxTurns = false;
+				wasAborted = false;
+			}
+			setActivity(undefined);
+			input.onIdle(idleInfo);
+		} catch (err) {
+			if (disposed) {
+				if (activeWakeupId === wakeupId) wakeupActive = false;
+				return;
+			}
+			const msg = err instanceof Error ? err.message : String(err);
+			pushTranscript("error", msg);
+			const idleInfo: SwarmWorkerIdleInfo = {
+				reason: "error",
+				turnsUsed: turnsThisWakeup,
+				maxTurns,
+				lastOutput: lastAssistantText,
+				error: msg,
+			};
+			if (activeWakeupId === wakeupId) {
+				wakeupActive = false;
+				retryAbortController = undefined;
+				lastRunError = undefined;
+				runState.lastAssistantMessage = undefined;
+				hitMaxTurns = false;
+				wasAborted = false;
+			}
+			setActivity(undefined);
+			input.onIdle(idleInfo);
+		}
+	};
 
 	return {
 		name: input.name,
@@ -404,12 +620,12 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 			return sessionManager.getSessionFile();
 		},
 		isRunning(): boolean {
-			return agent.state.isStreaming || agent.signal !== undefined;
+			return wakeupActive || agent.state.isStreaming || agent.signal !== undefined;
 		},
 		async deliver(text: string, options?: { steer?: boolean }): Promise<void> {
 			if (disposed) return;
 			pushTranscript("prompt", text.length > 240 ? `${text.slice(0, 237)}...` : text);
-			if (agent.state.isStreaming || agent.signal !== undefined) {
+			if (wakeupActive || agent.state.isStreaming || agent.signal !== undefined) {
 				const msg: AgentMessage = { role: "user", content: text, timestamp: Date.now() };
 				if (options?.steer) {
 					agent.steer(msg);
@@ -418,25 +634,7 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 				}
 				return;
 			}
-			turnsThisWakeup = 0;
-			hitMaxTurns = false;
-			wasAborted = false;
-			lastAssistantText = undefined;
-			lastRunError = undefined;
-			setActivity("starting...");
-			void agent.prompt(text).catch((err) => {
-				if (disposed) return;
-				const msg = err instanceof Error ? err.message : String(err);
-				pushTranscript("error", msg);
-				setActivity(undefined);
-				input.onIdle({
-					reason: "error",
-					turnsUsed: turnsThisWakeup,
-					maxTurns,
-					lastOutput: lastAssistantText,
-					error: msg,
-				});
-			});
+			void runWakeup(text);
 		},
 		setModel(model: Model<Api>, thinkingLevel?: ThinkingLevel): void {
 			agent.state.model = model;
@@ -448,12 +646,14 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 		},
 		abort(): void {
 			wasAborted = true;
+			retryAbortController?.abort();
 			agent.clearAllQueues();
 			agent.abort();
 		},
 		dispose(): void {
 			if (disposed) return;
 			disposed = true;
+			retryAbortController?.abort();
 			agent.clearAllQueues();
 			agent.abort();
 			unsubscribe();

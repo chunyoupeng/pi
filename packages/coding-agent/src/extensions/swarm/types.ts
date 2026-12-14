@@ -18,6 +18,9 @@ export const MAX_POOL_TASKS = 64;
 export const SWARM_ACTIONS = ["status", "models", "add", "model", "kill", "title", "inspect"] as const;
 export type SwarmAction = (typeof SWARM_ACTIONS)[number];
 
+export const BOARD_ACTIONS = ["post", "read"] as const;
+export type BoardAction = (typeof BOARD_ACTIONS)[number];
+
 export const SWARM_WORKSPACES = ["inherit", "share", "branch"] as const;
 export type SwarmWorkspaceMode = (typeof SWARM_WORKSPACES)[number];
 
@@ -180,16 +183,12 @@ export interface SwarmToolDetails {
 	error?: string;
 }
 
-export interface BoardPostToolDetails {
+export interface BoardToolDetails {
+	action: BoardAction;
 	post?: SwarmBoardPost;
 	posts?: SwarmBoardPost[];
+	totalPosts?: number;
 	woken?: string[];
-	error?: string;
-}
-
-export interface BoardReadToolDetails {
-	posts: SwarmBoardPost[];
-	totalPosts: number;
 	error?: string;
 }
 
@@ -514,6 +513,6 @@ export function formatWorkerBoardDelivery(posts: readonly SwarmBoardPost[], work
 	const header = `[Swarm board messages for @${workerName}]`;
 	const body = formatBoardPosts(posts);
 	const footer =
-		"Respond using the `board_post` tool with `@mentions` when you have updates, questions, or handoffs. Do not post empty acknowledgements or thanks.";
+		'Respond using the `board` tool (`action: "post"`) with `@mentions` when you have updates, questions, or handoffs. Do not post empty acknowledgements or thanks.';
 	return `${header}\n\n${body}\n\n${footer}`;
 }

@@ -1,9 +1,10 @@
 // Consecutive `codemode` runs: each script and its output while running or expanded, and once previews fold, one
-// `Codemode · 4 runs` summary with the nested tool counts and total time.
+// `Codemode · 4 runs` summary with the nested tool counts and total time. Nested edit diffs stay visible.
 import type { CodemodeToolDetails } from "@earendil-works/pi-coding-agent";
 import type { ReactNode } from "react";
 import { formatDuration } from "../model/text.ts";
 import type { CodemodeItem, ToolRun } from "../model/transcript.ts";
+import { FileDiff } from "./diff.tsx";
 import { ChevronRightIcon } from "./icons.tsx";
 import { CodeLines } from "./markdown.tsx";
 import { OutputImages, OutputText, outputText, runStatus, StatusBullet, ToolBlock } from "./tool-block.tsx";
@@ -40,6 +41,11 @@ export function CodemodeGroupView({
 						<span className="branch dim">└─</span>
 						<span className="muted">{summary(item.runs)}</span>
 					</div>
+					<div className="activity-detail">
+						{item.runs.map((run) => (
+							<CodemodeDiffs key={run.id} calls={nestedCalls(run)} />
+						))}
+					</div>
 				</div>
 			</div>
 		);
@@ -67,7 +73,7 @@ function CodemodeRun({
 	const shown = expanded ? lines : lines.slice(0, SCRIPT_PREVIEW_LINES);
 	const output = run.result ?? run.partial;
 	const text = outputText(output).trim();
-	const calls = (run.result?.details as CodemodeToolDetails | undefined)?.calls ?? [];
+	const calls = nestedCalls(run);
 	return (
 		<ToolBlock
 			status={runStatus(run)}
@@ -103,7 +109,26 @@ function CodemodeRun({
 				/>
 			) : null}
 			<OutputImages output={output} />
+			<CodemodeDiffs calls={calls} />
 		</ToolBlock>
+	);
+}
+
+function nestedCalls(run: ToolRun): CodemodeToolDetails["calls"] {
+	return ((run.result ?? run.partial)?.details as CodemodeToolDetails | undefined)?.calls ?? [];
+}
+
+/** Direct edit diffs stay complete even when the script and output previews fold. */
+function CodemodeDiffs({ calls }: { calls: CodemodeToolDetails["calls"] }): ReactNode {
+	return calls.flatMap((call) =>
+		(call.fileChanges ?? []).map((change, changeIndex) => (
+			<FileDiff
+				key={`${call.id}:${changeIndex}`}
+				path={change.path}
+				lines={change.diff.split("\n")}
+				limit={undefined}
+			/>
+		)),
 	);
 }
 
@@ -120,7 +145,7 @@ function summary(runs: ToolRun[]): string {
 			totalMs += run.durationMs;
 			timed = true;
 		}
-		for (const call of (run.result?.details as CodemodeToolDetails | undefined)?.calls ?? []) {
+		for (const call of nestedCalls(run)) {
 			counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
 			if (call.status === "error") failedCalls++;
 		}

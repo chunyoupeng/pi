@@ -4,8 +4,7 @@ import type { MessageRenderOptions } from "../../core/extensions/types.ts";
 import type { CustomMessage } from "../../core/messages.ts";
 import type { Theme, ThemeColor } from "../../modes/interactive/theme/theme.ts";
 import {
-	type BoardPostToolDetails,
-	type BoardReadToolDetails,
+	type BoardToolDetails,
 	COORDINATOR_NAME,
 	DEFAULT_MAX_TURNS_PER_WAKEUP,
 	formatCost,
@@ -265,87 +264,91 @@ export function renderSwarmToolResult(
 	}
 }
 
-export function renderBoardPostToolCall(
-	args: { message?: string; messages?: Array<{ to?: string; message?: string }> },
+export function renderBoardToolCall(
+	args: {
+		action?: string;
+		message?: string;
+		messages?: Array<{ to?: string; message?: string }>;
+		since_seq?: number;
+		limit?: number;
+	},
 	theme: Theme,
 ): Text {
+	const action = args.action ?? "";
+	const header = theme.fg("toolTitle", theme.bold("board ")) + theme.fg("muted", action);
+	if (action === "read") {
+		const parts: string[] = [];
+		if (args.since_seq !== undefined) parts.push(`since=#${args.since_seq}`);
+		if (args.limit !== undefined) parts.push(`limit=${args.limit}`);
+		const suffix = parts.length > 0 ? ` ${theme.fg("dim", `(${parts.join(", ")})`)}` : "";
+		return new Text(`${header}${suffix}`, 0, 0);
+	}
 	if (args.messages && args.messages.length > 0) {
 		const targets = args.messages
 			.map((m) => `@${(m.to ?? "").replace(/^@/, "")}`)
 			.filter((t) => t.length > 1)
 			.join(", ");
-		return new Text(
-			`${theme.fg("toolTitle", theme.bold("board_post"))} ${theme.fg("dim", `batch(${args.messages.length}): ${targets}`)}`,
-			0,
-			0,
-		);
+		return new Text(`${header} ${theme.fg("dim", `batch(${args.messages.length}): ${targets}`)}`, 0, 0);
 	}
 	const compact = (args.message ?? "").replace(/\s+/g, " ").trim();
+	if (!compact) return new Text(header, 0, 0);
 	const preview = compact.length > 70 ? `${compact.slice(0, 67)}...` : compact;
-	return new Text(`${theme.fg("toolTitle", theme.bold("board_post"))} ${theme.fg("dim", `"${preview}"`)}`, 0, 0);
+	return new Text(`${header} ${theme.fg("dim", `"${preview}"`)}`, 0, 0);
 }
 
-export function renderBoardPostToolResult(
-	result: { content: Array<{ type: string; text?: string }>; details?: BoardPostToolDetails },
-	_options: { expanded: boolean },
-	theme: Theme,
-): Text {
-	const details = result.details;
-	if (details?.error) {
-		return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
-	}
-	if (details?.posts && details.posts.length > 1) {
-		const woke = details.woken?.length
-			? ` ${theme.fg("muted", "->")} ${details.woken.map((w) => theme.fg("accent", `@${w}`)).join(" ")}`
-			: "";
-		return new Text(`${theme.fg("success", `✓ Posted ${details.posts.length} messages`)}${woke}`, 0, 0);
-	}
-	if (!details?.post) {
-		const first = result.content[0];
-		return new Text(first?.type === "text" && first.text ? first.text : "", 0, 0);
-	}
-	const woke = details.woken?.length
-		? ` ${theme.fg("muted", "->")} ${details.woken.map((w) => theme.fg("accent", `@${w}`)).join(" ")}`
-		: "";
-	return new Text(`${theme.fg("success", `✓ Posted #${details.post.seq}`)}${woke}`, 0, 0);
-}
-
-export function renderBoardReadToolCall(args: { since_seq?: number; limit?: number }, theme: Theme): Text {
-	const parts: string[] = [];
-	if (args.since_seq !== undefined) parts.push(`since=#${args.since_seq}`);
-	if (args.limit !== undefined) parts.push(`limit=${args.limit}`);
-	const suffix = parts.length > 0 ? ` ${theme.fg("dim", `(${parts.join(", ")})`)}` : "";
-	return new Text(`${theme.fg("toolTitle", theme.bold("board_read"))}${suffix}`, 0, 0);
-}
-
-export function renderBoardReadToolResult(
-	result: { content: Array<{ type: string; text?: string }>; details?: BoardReadToolDetails },
+export function renderBoardToolResult(
+	result: { content: Array<{ type: string; text?: string }>; details?: BoardToolDetails },
 	options: { expanded: boolean },
 	theme: Theme,
 ): Text {
 	const details = result.details;
+	const fallbackText = (): Text => {
+		const first = result.content[0];
+		return new Text(first?.type === "text" && first.text ? first.text : "", 0, 0);
+	};
 	if (details?.error) {
 		return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
 	}
-	if (!details || !Array.isArray(details.posts)) {
-		const first = result.content[0];
-		return new Text(first?.type === "text" && first.text ? first.text : "", 0, 0);
+	if (!details?.action) {
+		return fallbackText();
 	}
-	if (details.posts.length === 0) {
-		return new Text(theme.fg("dim", "No board posts"), 0, 0);
+	switch (details.action) {
+		case "post": {
+			if (details.posts && details.posts.length > 1) {
+				const woke = details.woken?.length
+					? ` ${theme.fg("muted", "->")} ${details.woken.map((w) => theme.fg("accent", `@${w}`)).join(" ")}`
+					: "";
+				return new Text(`${theme.fg("success", `✓ Posted ${details.posts.length} messages`)}${woke}`, 0, 0);
+			}
+			if (!details.post) {
+				return fallbackText();
+			}
+			const woke = details.woken?.length
+				? ` ${theme.fg("muted", "->")} ${details.woken.map((w) => theme.fg("accent", `@${w}`)).join(" ")}`
+				: "";
+			return new Text(`${theme.fg("success", `✓ Posted #${details.post.seq}`)}${woke}`, 0, 0);
+		}
+		case "read": {
+			if (!details.posts) {
+				return fallbackText();
+			}
+			if (details.posts.length === 0) {
+				return new Text(theme.fg("dim", "No board posts"), 0, 0);
+			}
+			if (!options.expanded) {
+				const total = details.totalPosts ?? details.posts.length;
+				return new Text(
+					theme.fg("muted", `${details.posts.length} of ${total} board post${total === 1 ? "" : "s"}`),
+					0,
+					0,
+				);
+			}
+			const first = result.content[0];
+			return new Text(theme.fg("dim", first?.type === "text" && first.text ? first.text : ""), 0, 0);
+		}
+		default:
+			return fallbackText();
 	}
-	if (!options.expanded) {
-		return new Text(
-			theme.fg(
-				"muted",
-				`${details.posts.length} of ${details.totalPosts} board post${details.totalPosts === 1 ? "" : "s"}`,
-			),
-			0,
-			0,
-		);
-	}
-	const first = result.content[0];
-	return new Text(theme.fg("dim", first?.type === "text" && first.text ? first.text : ""), 0, 0);
 }
 
 export function renderSwarmNotificationMessage(

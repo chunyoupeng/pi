@@ -61,6 +61,26 @@ describe("codemode renderer", () => {
 		expect(text).toBe('✓ read path="a" 5ms\n\nhello');
 	});
 
+	it.each([false, true])("keeps applied diffs beyond the call preview limit (expanded: %s)", (expanded) => {
+		const calls: CodemodeToolDetails["calls"] = [
+			{
+				id: "call/1",
+				name: "edit",
+				args: "{truncated...",
+				status: "ok",
+				fileChanges: [{ path: "changed.ts", diff: "-1 oldValue\n+1 newValue" }],
+			},
+		];
+		for (let index = 0; index < 9; index++) {
+			calls.push({ id: `call/read-${index}`, name: "read", args: "{}", status: "ok" });
+		}
+		const text = render({ content: [], details: { calls } }, true, expanded);
+		expect(text).toContain("changed.ts");
+		expect(text).toContain("Added 1 line, removed 1 line");
+		expect(text).toContain("-1 oldValue");
+		expect(text).toContain("+1 newValue");
+	});
+
 	it("keeps nested call arguments that the preview limit cut as JSON", () => {
 		const text = render({
 			content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" }],

@@ -903,7 +903,7 @@ describe("memory extension", () => {
 		expect(sent[1]?.options).toEqual({ triggerTurn: true, deliverAs: "followUp" });
 	});
 
-	it("schedules unref'd 3-hour idle dream triggerTurn, prevents self-loop, skips duplicate leafId, and cancels on user activity", async () => {
+	it("dreams once after three idle hours and cancels on user activity", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const unrefSpy = vi.fn();
 		const realSetTimeout = globalThis.setTimeout;
@@ -934,23 +934,17 @@ describe("memory extension", () => {
 			const { emit, sent, setIdle, setHasPending } = setup({
 				model: TEST_DREAM_MODEL,
 				sessionManager: sessionMgr,
-				extensionOptions: {
-					idleDreamMs: DEFAULT_DREAM_IDLE_MS,
-					jitterMs: 0,
-				},
 			});
 
 			await emit("session_start", { type: "session_start", reason: "startup" });
 
-			// Clean agent_end arms an unref'd 3-hour timer
 			await emit("agent_end", { type: "agent_end", messages: [stopAssistant] });
 			expect(unrefSpy).toHaveBeenCalled();
+			expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 3 * 60 * 60 * 1000);
 
-			// Not yet fired at 2h 59m 59s
 			await vi.advanceTimersByTimeAsync(DEFAULT_DREAM_IDLE_MS - 1000);
 			expect(sent).toHaveLength(0);
 
-			// Fires right at 3h by injecting a memory-dream triggerTurn into the active session
 			await vi.advanceTimersByTimeAsync(1000);
 			await vi.waitFor(() => {
 				expect(sent).toHaveLength(1);
@@ -971,7 +965,7 @@ describe("memory extension", () => {
 			await vi.advanceTimersByTimeAsync(DEFAULT_DREAM_IDLE_MS * 2);
 			expect(sent).toHaveLength(1);
 
-			// Advance leafId with a new user turn, arm timer, then cancel via `input` before 3h elapses
+			// Advance leafId with a new user turn, then cancel the timer via `input`.
 			sessionMgr.appendMessage({
 				role: "user",
 				content: [{ type: "text", text: "Second topic" }],
@@ -980,7 +974,7 @@ describe("memory extension", () => {
 			const secondAssistant = makeTestAssistant([{ type: "text", text: "Second reply" }], "stop");
 			sessionMgr.appendMessage(secondAssistant);
 			await emit("agent_end", { type: "agent_end", messages: [secondAssistant] });
-			await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+			await vi.advanceTimersByTimeAsync(DEFAULT_DREAM_IDLE_MS / 2);
 			await emit("input", { type: "input", text: "user is back", source: "interactive" });
 			await vi.advanceTimersByTimeAsync(DEFAULT_DREAM_IDLE_MS * 2);
 			expect(sent).toHaveLength(1);

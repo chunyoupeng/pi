@@ -9,11 +9,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { emitSessionShutdownEvent } from "../../src/core/extensions/runner.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import { ModelRegistry } from "../../src/core/model-registry.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
 import { builtInExtensions } from "../../src/extensions/index.ts";
 import { SwarmBoardView } from "../../src/extensions/swarm/board-view.ts";
 import swarmExtension, { createSwarmExtension } from "../../src/extensions/swarm/index.ts";
 import { type SwarmHostContext, SwarmManager } from "../../src/extensions/swarm/manager.ts";
 import {
+	renderBoardToolCall,
+	renderBoardToolResult,
 	renderSwarmFooterStatus,
 	renderSwarmNotificationMessage,
 	renderThemedSwarmStatus,
@@ -33,10 +36,11 @@ import {
 	USER_AUTHOR,
 	validateWorkerName,
 } from "../../src/extensions/swarm/types.ts";
-import type {
-	SwarmWorkerFactory,
-	SwarmWorkerFactoryInput,
-	SwarmWorkerHandle,
+import {
+	createPiSwarmWorker,
+	type SwarmWorkerFactory,
+	type SwarmWorkerFactoryInput,
+	type SwarmWorkerHandle,
 } from "../../src/extensions/swarm/worker.ts";
 import { defaultSwarmWorkspaceOps } from "../../src/extensions/swarm/workspace.ts";
 import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
@@ -507,7 +511,7 @@ describe("SwarmManager orchestration, ACLs, concurrency, and revival", () => {
 		await manager.dispose();
 	});
 
-	it("runs bounded task pools (tasks + concurrency), pulls next task on idle, pauses on max_turns, and supports batch board_post", async () => {
+	it("runs bounded task pools (tasks + concurrency), pulls next task on idle, pauses on max_turns, and supports batch board post", async () => {
 		const { host, storageRoot } = await createTestHost();
 		const { factory, workers } = createFakeWorkerFactory();
 		const coordNotifs: SwarmBoardPost[][] = [];
@@ -553,7 +557,7 @@ describe("SwarmManager orchestration, ACLs, concurrency, and revival", () => {
 		expect(coordNotifs[0]!.some((p) => p.body.includes("task #2/4"))).toBe(true);
 		expect(manager.getSnapshot()!.taskPools[0]!.inFlight["img-2"]?.task).toBe("02.jpg");
 
-		// Coordinator uses batch board_post to resume img-2 and nudge img-1 in one call.
+		// Coordinator uses batch board post to resume img-2 and nudge img-1 in one call.
 		const batch = manager.postBatchMessages(COORDINATOR_NAME, [
 			{ to: "img-2", message: "continue 02.jpg" },
 			{ to: "@img-1", message: "keep default layer names" },
@@ -868,7 +872,7 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 					return fauxAssistantMessage(
 						[
 							fauxToolCall("write", { path: "hello.txt", content: "from swarm worker\n" }),
-							fauxToolCall("board_post", { message: "@coordinator Wrote hello.txt and verified." }),
+							fauxToolCall("board", { action: "post", message: "@coordinator Wrote hello.txt and verified." }),
 						],
 						{ stopReason: "toolUse" },
 					);
@@ -921,7 +925,7 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 				}
 				if (workerStep === 1) {
 					return fauxAssistantMessage(
-						fauxToolCall("board_post", { message: "@coordinator Confirmed forked history." }),
+						fauxToolCall("board", { action: "post", message: "@coordinator Confirmed forked history." }),
 						{ stopReason: "toolUse" },
 					);
 				}
@@ -1197,5 +1201,346 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 		expect(notifBox).toBeDefined();
 
 		await viewManager.dispose();
+	});
+
+	it("exposes a single merged board tool supporting post and read actions", async () => {
+		initTheme("dark", false);
+		const { harness } = await setup();
+
+		const toolNames = harness.session.getActiveToolNames();
+		expect(toolNames).toContain("board");
+		expect(toolNames).not.toContain("board_post");
+		expect(toolNames).not.toContain("board_read");
+
+		let readResultSeen = false;
+		const router = (context: { messages: unknown[] }) => {
+			const text = context.messages.map(getMessageText).join("\n");
+			if (text.includes("kickoff note")) {
+				readResultSeen = true;
+				return fauxAssistantMessage("Read back board post.");
+			}
+			if (text.includes("Posted #1 to swarm board")) {
+				return fauxAssistantMessage(fauxToolCall("board", { action: "read", since_seq: 0, limit: 10 }), {
+					stopReason: "toolUse",
+				});
+			}
+			return fauxAssistantMessage(fauxToolCall("board", { action: "post", message: "kickoff note" }), {
+				stopReason: "toolUse",
+			});
+		};
+
+		harness.setResponses([router, router, router]);
+		await harness.session.prompt("Post and read on the board");
+
+		expect(readResultSeen).toBe(true);
+		expect(getAssistantTexts(harness)).toContain("Read back board post.");
+
+		// Verify unified render helpers for both post and read actions
+		const strip = (lines: readonly string[]) => lines.join("").replace(/\x1b\[[0-9;]*m/g, "");
+		expect(strip(renderBoardToolCall({ action: "post", message: "hello" }, theme).render(100))).toContain(
+			'board post "hello"',
+		);
+		expect(strip(renderBoardToolCall({ action: "read", since_seq: 2, limit: 10 }, theme).render(100))).toContain(
+			"board read (since=#2, limit=10)",
+		);
+		expect(
+			strip(
+				renderBoardToolResult(
+					{
+						content: [{ type: "text", text: "Posted #1" }],
+						details: {
+							action: "post",
+							post: {
+								seq: 1,
+								timestamp: Date.now(),
+								author: "coordinator",
+								mentions: [],
+								body: "hi",
+								kind: "post",
+							},
+						},
+					},
+					{ expanded: false },
+					theme,
+				).render(100),
+			),
+		).toContain("Posted #1");
+		expect(
+			strip(
+				renderBoardToolResult(
+					{
+						content: [{ type: "text", text: "#1 hi" }],
+						details: {
+							action: "read",
+							posts: [
+								{
+									seq: 1,
+									timestamp: Date.now(),
+									author: "coordinator",
+									mentions: [],
+									body: "hi",
+									kind: "post",
+								},
+							],
+							totalPosts: 1,
+						},
+					},
+					{ expanded: false },
+					theme,
+				).render(100),
+			),
+		).toContain("1 of 1 board post");
+	});
+});
+
+describe("createPiSwarmWorker retry mechanism", () => {
+	const tempDirs: string[] = [];
+	const harnesses: Harness[] = [];
+
+	afterEach(async () => {
+		for (const h of harnesses.splice(0)) {
+			await h.cleanup();
+		}
+		for (const dir of tempDirs.splice(0)) {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	async function createWorkerSetup(
+		overrides: {
+			retryPolicy?: SwarmWorkerFactoryInput["retryPolicy"];
+			maxTurnsPerWakeup?: number;
+			swarmTools?: SwarmWorkerFactoryInput["swarmTools"];
+			onActivityChange?: (activity: string | undefined) => void;
+		} = {},
+	) {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		const sessionsDir = makeTempDir("pi-swarm-worker-retry-");
+		tempDirs.push(sessionsDir);
+
+		const activities: Array<string | undefined> = [];
+		let resolveIdle: ((info: SwarmWorkerIdleInfo) => void) | undefined;
+		const nextIdle = (): Promise<SwarmWorkerIdleInfo> =>
+			new Promise((resolve) => {
+				resolveIdle = resolve;
+			});
+
+		const worker = createPiSwarmWorker({
+			name: "astra-1",
+			addedBy: COORDINATOR_NAME,
+			cwd: harness.tempDir,
+			workspace: "inherit",
+			brief: "Test retry behavior",
+			model: harness.faux.getModel(),
+			thinkingLevel: "off",
+			modelRegistry: new ModelRegistry(harness.session.modelRuntime),
+			sessionsDir,
+			swarmTools: overrides.swarmTools ?? [],
+			maxTurnsPerWakeup: overrides.maxTurnsPerWakeup ?? 5,
+			retryPolicy: overrides.retryPolicy ?? {
+				enabled: true,
+				maxRetries: 3,
+				baseDelayMs: 0,
+				maxAgentDelayMs: 1000,
+			},
+			onActivityChange: (activity) => {
+				activities.push(activity);
+				overrides.onActivityChange?.(activity);
+			},
+			onUsageChange: () => {},
+			onIdle: (info) => {
+				resolveIdle?.(info);
+			},
+		});
+
+		return { harness, worker, sessionsDir, activities, nextIdle };
+	}
+
+	it("retries transient ECONNRESET errors, refunds turn budget, and omits failed attempts from restored context", async () => {
+		const { harness, worker, sessionsDir, activities, nextIdle } = await createWorkerSetup();
+		let calls = 0;
+		harness.setResponses([
+			() => {
+				calls++;
+				return fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Connection error.: read ECONNRESET",
+				});
+			},
+			() => {
+				calls++;
+				return fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Connection error.: read ECONNRESET",
+				});
+			},
+			() => {
+				calls++;
+				return fauxAssistantMessage("Recovered cleanly after ECONNRESET.");
+			},
+		]);
+
+		const idlePromise = nextIdle();
+		await worker.deliver("Please finish the task.");
+		const idle = await idlePromise;
+
+		expect(calls).toBe(3);
+		expect(idle.reason).toBe("idle");
+		expect(idle.error).toBeUndefined();
+		expect(idle.turnsUsed).toBe(1);
+		expect(idle.lastOutput).toBe("Recovered cleanly after ECONNRESET.");
+		expect(activities.some((a) => a?.startsWith("retrying 1/3"))).toBe(true);
+		expect(activities.some((a) => a?.startsWith("retrying 2/3"))).toBe(true);
+		expect(worker.isRunning()).toBe(false);
+
+		const reopened = SessionManager.open(worker.sessionFile!, sessionsDir, harness.tempDir);
+		const restored = reopened.buildSessionContext();
+		const assistantMessages = restored.messages.filter((m) => m.role === "assistant");
+		expect(assistantMessages).toHaveLength(1);
+		expect(assistantMessages[0]!.stopReason).toBe("stop");
+
+		worker.dispose();
+	});
+
+	it("stops with error after exhausting maxRetries on persistent ECONNRESET", async () => {
+		const { harness, worker, nextIdle } = await createWorkerSetup({
+			retryPolicy: { enabled: true, maxRetries: 2, baseDelayMs: 0, maxAgentDelayMs: 1000 },
+		});
+		let calls = 0;
+		const failing = () => {
+			calls++;
+			return fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "Connection error.: read ECONNRESET",
+			});
+		};
+		harness.setResponses([failing, failing, failing, failing]);
+
+		const idlePromise = nextIdle();
+		await worker.deliver("Run despite persistent disconnect.");
+		const idle = await idlePromise;
+
+		expect(calls).toBe(3); // 1 initial attempt + 2 retries
+		expect(idle.reason).toBe("error");
+		expect(idle.error).toBe("Connection error.: read ECONNRESET");
+		expect(worker.isRunning()).toBe(false);
+
+		worker.dispose();
+	});
+
+	it("does not retry non-retryable errors such as insufficient_quota", async () => {
+		const { harness, worker, nextIdle } = await createWorkerSetup();
+		let calls = 0;
+		harness.setResponses([
+			() => {
+				calls++;
+				return fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "429 insufficient_quota: exceeded your current quota",
+				});
+			},
+			() => {
+				calls++;
+				return fauxAssistantMessage("Should never be reached");
+			},
+		]);
+
+		const idlePromise = nextIdle();
+		await worker.deliver("Trigger quota error.");
+		const idle = await idlePromise;
+
+		expect(calls).toBe(1);
+		expect(idle.reason).toBe("error");
+		expect(idle.error).toContain("insufficient_quota");
+
+		worker.dispose();
+	});
+
+	it("aborts immediately during retry backoff sleep without making another request", async () => {
+		let calls = 0;
+		let enteredRetrySleep!: () => void;
+		const retrySleepReady = new Promise<void>((resolve) => {
+			enteredRetrySleep = resolve;
+		});
+
+		const { harness, worker, nextIdle } = await createWorkerSetup({
+			retryPolicy: { enabled: true, maxRetries: 3, baseDelayMs: 60_000, maxAgentDelayMs: 60_000 },
+			onActivityChange: (activity) => {
+				if (activity?.startsWith("retrying 1/3")) {
+					enteredRetrySleep();
+				}
+			},
+		});
+
+		harness.setResponses([
+			() => {
+				calls++;
+				return fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Connection error.: read ECONNRESET",
+				});
+			},
+			() => {
+				calls++;
+				return fauxAssistantMessage("Should not run after abort");
+			},
+		]);
+
+		const idlePromise = nextIdle();
+		await worker.deliver("Fail and wait.");
+		await retrySleepReady;
+		expect(worker.isRunning()).toBe(true);
+
+		worker.abort();
+		const idle = await idlePromise;
+
+		expect(calls).toBe(1);
+		expect(idle.reason).toBe("aborted");
+		expect(worker.isRunning()).toBe(false);
+
+		worker.dispose();
+	});
+
+	it("resets retry attempts after a successful turn so later turns get a fresh retry budget", async () => {
+		const { harness, worker, nextIdle } = await createWorkerSetup({
+			retryPolicy: { enabled: true, maxRetries: 1, baseDelayMs: 0, maxAgentDelayMs: 1000 },
+		});
+		let calls = 0;
+		harness.setResponses([
+			() => {
+				calls++;
+				return fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Connection error.: read ECONNRESET",
+				});
+			},
+			() => {
+				calls++;
+				return fauxAssistantMessage(fauxToolCall("ls", { path: "." }), { stopReason: "toolUse" });
+			},
+			() => {
+				calls++;
+				return fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Connection error.: read ECONNRESET",
+				});
+			},
+			() => {
+				calls++;
+				return fauxAssistantMessage("Completed both turns after separate retries.");
+			},
+		]);
+
+		const idlePromise = nextIdle();
+		await worker.deliver("List files and summarize.");
+		const idle = await idlePromise;
+
+		expect(calls).toBe(4);
+		expect(idle.reason).toBe("idle");
+		expect(idle.turnsUsed).toBe(2);
+		expect(idle.lastOutput).toBe("Completed both turns after separate retries.");
+
+		worker.dispose();
 	});
 });

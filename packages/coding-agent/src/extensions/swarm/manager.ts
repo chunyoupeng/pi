@@ -1,13 +1,17 @@
 import type { AgentTool, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { type Api, clampThinkingLevel, type Model } from "@earendil-works/pi-ai";
+import { type Api, clampThinkingLevel, type Model, type RetryPolicy } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { THINKING_LEVEL_OPTIONS } from "../../core/defaults.ts";
 import { StringEnum } from "../../core/extensions/pi-ai-extension-view.ts";
 import type { ExtensionContext } from "../../core/extensions/types.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import type { FileEntry } from "../../core/session-manager.ts";
+import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
+import type { Settings } from "../../core/settings-schema.ts";
 import { SwarmStore } from "./store.ts";
 import {
+	BOARD_ACTIONS,
+	type BoardAction,
 	COORDINATOR_NAME,
 	createEmptyUsage,
 	DEFAULT_MAX_CONCURRENT_TURNS,
@@ -42,6 +46,7 @@ import {
 	type SwarmForkSource,
 	type SwarmWorkerFactory,
 	type SwarmWorkerHandle,
+	type SwarmWorkerProviderRetryOptions,
 } from "./worker.ts";
 import { defaultSwarmWorkspaceOps, type SwarmWorkspaceOps } from "./workspace.ts";
 
@@ -52,6 +57,8 @@ export interface SwarmHostContext {
 	modelRegistry: ModelRegistry;
 	sessionFile?: string;
 	getSessionEntries?: () => readonly FileEntry[];
+	retryPolicy?: RetryPolicy;
+	providerRetry?: SwarmWorkerProviderRetryOptions;
 }
 
 export interface SwarmAddInput {
@@ -183,7 +190,19 @@ function resolveModelSpec(
 	throw new Error(`Model '${spec}' not found. Run swarm with action='models' to see available models.`);
 }
 
-export function createHostContextFromExtension(ctx: ExtensionContext): SwarmHostContext {
+export function createHostContextFromExtension(ctx: ExtensionContext, settings?: Settings): SwarmHostContext {
+	const retry = settings?.retry;
+	const retryPolicy: RetryPolicy = {
+		enabled: retry?.enabled ?? SETTINGS_DEFAULTS.retry.enabled,
+		maxRetries: retry?.maxRetries ?? SETTINGS_DEFAULTS.retry.maxRetries,
+		baseDelayMs: retry?.baseDelayMs ?? SETTINGS_DEFAULTS.retry.baseDelayMs,
+		maxAgentDelayMs: retry?.maxAgentDelayMs ?? SETTINGS_DEFAULTS.retry.maxAgentDelayMs,
+	};
+	const providerRetry: SwarmWorkerProviderRetryOptions = {
+		timeoutMs: retry?.provider?.timeoutMs,
+		maxRetries: retry?.provider?.maxRetries,
+		maxRetryDelayMs: retry?.provider?.maxRetryDelayMs ?? SETTINGS_DEFAULTS.retry.provider.maxRetryDelayMs,
+	};
 	return {
 		cwd: ctx.cwd,
 		model: ctx.model,
@@ -191,6 +210,8 @@ export function createHostContextFromExtension(ctx: ExtensionContext): SwarmHost
 		modelRegistry: ctx.modelRegistry,
 		sessionFile: ctx.sessionManager.getSessionFile(),
 		getSessionEntries: () => ctx.sessionManager.getEntries(),
+		retryPolicy,
+		providerRetry,
 	};
 }
 
@@ -1297,6 +1318,8 @@ export class SwarmManager {
 			initialUsage: record.usage,
 			swarmTools,
 			maxTurnsPerWakeup: record.maxTurnsPerWakeup ?? this.maxTurnsPerWakeup,
+			retryPolicy: host.retryPolicy,
+			providerRetry: host.providerRetry,
 			onActivityChange: (activity) => {
 				if (activity) {
 					this.activities.set(record.name, activity);
@@ -1443,13 +1466,16 @@ export class SwarmManager {
 		this.notifyChange();
 	}
 
-	/** Build worker-scoped `swarm`, `board_post`, and `board_read` AgentTools bound to `workerName`. */
+	/** Build worker-scoped `swarm` and `board` AgentTools bound to `workerName`. */
 	private createWorkerSwarmTools(workerName: string): AgentTool[] {
-		const boardPostSchema = Type.Object({
+		const boardSchema = Type.Object({
+			action: StringEnum(BOARD_ACTIONS, {
+				description: "What to do: post or read",
+			}),
 			message: Type.Optional(
 				Type.String({
 					description:
-						"Message to post to the shared swarm board. Use @name (e.g. @coordinator, @peer, @all) to wake recipients.",
+						"For post: message to post to the shared swarm board. Use @name (e.g. @coordinator, @peer, @all) to wake recipients.",
 				}),
 			),
 			messages: Type.Optional(
@@ -1458,13 +1484,15 @@ export class SwarmManager {
 						to: Type.String({ description: "Target member name (without @)." }),
 						message: Type.String({ description: "Message directed to this member." }),
 					}),
-					{ description: "Batch dispatch tailored messages to multiple members in one call." },
+					{ description: "For post: batch dispatch tailored messages to multiple members in one call." },
 				),
 			),
-		});
-		const boardReadSchema = Type.Object({
-			since_seq: Type.Optional(Type.Number({ description: "Only return posts with seq > since_seq (default 0)." })),
-			limit: Type.Optional(Type.Number({ description: "Maximum number of recent posts to return (default 50)." })),
+			since_seq: Type.Optional(
+				Type.Number({ description: "For read: only return posts with seq > since_seq (default 0)." }),
+			),
+			limit: Type.Optional(
+				Type.Number({ description: "For read: maximum number of recent posts to return (default 50)." }),
+			),
 		});
 		const workerSwarmSchema = Type.Object({
 			action: StringEnum(SWARM_ACTIONS, {
@@ -1506,51 +1534,55 @@ export class SwarmManager {
 			force: Type.Optional(Type.Boolean({ description: "Force kill even with unlanded changes." })),
 		});
 
-		const boardPostTool: AgentTool = {
-			name: "board_post",
-			label: "Board Post",
+		const boardTool: AgentTool = {
+			name: "board",
+			label: "Board",
 			description:
-				"Post a public message (or batch of per-recipient messages) to the shared swarm message board. Mention @coordinator, another @worker, or @all to wake them. Never post empty acknowledgements or thanks.",
-			parameters: boardPostSchema,
+				"Post to or read from the shared swarm message board. Actions: `post` publishes a public message (or batch of per-recipient messages; mention @coordinator, another @worker, or @all to wake them; never post empty acknowledgements or thanks); `read` returns board history.",
+			parameters: boardSchema,
 			execute: async (_id, params) => {
+				const input = params as {
+					action: BoardAction;
+					message?: string;
+					messages?: SwarmBatchMessageItem[];
+					since_seq?: number;
+					limit?: number;
+				};
 				try {
-					const input = params as { message?: string; messages?: SwarmBatchMessageItem[] };
-					if (input.messages && input.messages.length > 0) {
-						const { posts, woken } = this.postBatchMessages(workerName, input.messages);
-						const wokeText = woken.length > 0 ? ` (woke: ${woken.map((w) => `@${w}`).join(", ")})` : "";
-						return {
-							content: [{ type: "text", text: `Posted ${posts.length} messages to swarm board${wokeText}.` }],
-							details: { posts, post: posts[posts.length - 1], woken },
-						};
+					switch (input.action) {
+						case "post": {
+							if (input.messages && input.messages.length > 0) {
+								const { posts, woken } = this.postBatchMessages(workerName, input.messages);
+								const wokeText = woken.length > 0 ? ` (woke: ${woken.map((w) => `@${w}`).join(", ")})` : "";
+								return {
+									content: [
+										{ type: "text", text: `Posted ${posts.length} messages to swarm board${wokeText}.` },
+									],
+									details: { action: "post", posts, post: posts[posts.length - 1], woken },
+								};
+							}
+							if (!input.message) {
+								throw new Error("Either 'message' or non-empty 'messages' is required for action 'post'");
+							}
+							const { post, woken } = this.postMessage(workerName, input.message);
+							const wokeText = woken.length > 0 ? ` (woke: ${woken.map((w) => `@${w}`).join(", ")})` : "";
+							return {
+								content: [{ type: "text", text: `Posted #${post.seq} to swarm board${wokeText}.` }],
+								details: { action: "post", post, woken },
+							};
+						}
+						case "read": {
+							const { posts, totalPosts } = this.readBoard(input.since_seq ?? 0, input.limit ?? 50);
+							return {
+								content: [{ type: "text", text: formatBoardPosts(posts) }],
+								details: { action: "read", posts, totalPosts },
+							};
+						}
 					}
-					if (!input.message) {
-						throw new Error("Either 'message' or non-empty 'messages' is required");
-					}
-					const { post, woken } = this.postMessage(workerName, input.message);
-					const wokeText = woken.length > 0 ? ` (woke: ${woken.map((w) => `@${w}`).join(", ")})` : "";
-					return {
-						content: [{ type: "text", text: `Posted #${post.seq} to swarm board${wokeText}.` }],
-						details: { post, woken },
-					};
 				} catch (err) {
 					const msg = err instanceof Error ? err.message : String(err);
-					return { content: [{ type: "text", text: msg }], details: { error: msg } };
+					return { content: [{ type: "text", text: msg }], details: { action: input.action, error: msg } };
 				}
-			},
-		};
-
-		const boardReadTool: AgentTool = {
-			name: "board_read",
-			label: "Board Read",
-			description: "Read messages from the shared swarm board.",
-			parameters: boardReadSchema,
-			execute: async (_id, params) => {
-				const input = params as { since_seq?: number; limit?: number };
-				const { posts, totalPosts } = this.readBoard(input.since_seq ?? 0, input.limit ?? 50);
-				return {
-					content: [{ type: "text", text: formatBoardPosts(posts) }],
-					details: { posts, totalPosts },
-				};
 			},
 		};
 
@@ -1715,7 +1747,7 @@ export class SwarmManager {
 			},
 		};
 
-		return [workerSwarmTool, boardPostTool, boardReadTool];
+		return [workerSwarmTool, boardTool];
 	}
 
 	private saveManifestAndLink(): void {
