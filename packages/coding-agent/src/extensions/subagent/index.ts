@@ -37,6 +37,8 @@ import {
 	type SubagentToolDetails,
 } from "./types.ts";
 
+const NOTIFY_DEBOUNCE_MS = 250;
+
 const AgentParams = Type.Object({
 	description: Type.String({ description: "A short (3-5 word) description of the task." }),
 	prompt: Type.String({
@@ -86,6 +88,15 @@ function toolResult(run: SubagentRun, text: string): AgentToolResult<SubagentToo
 	return { content: [{ type: "text", text }], details: { run: toSnapshot(run) } };
 }
 
+function notification(run: SubagentSnapshot) {
+	return {
+		customType: SUBAGENT_NOTIFICATION_TYPE,
+		content: formatNotification(run),
+		display: true,
+		details: { run },
+	};
+}
+
 /** The subagent extension: the `agent` tool, completion notifications, a footer count, and `/agents`. */
 export default function subagentExtension(pi: ExtensionAPI): void {
 	const runs = new Map<string, SubagentRun>();
@@ -110,17 +121,29 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		currentCtx.ui.setStatus(SUBAGENT_STATUS_KEY, text);
 	};
 
+	const pending: SubagentSnapshot[] = [];
+	let turnActive = false;
+	let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+	const flushPending = (): void => {
+		wakeTimer = undefined;
+		if (turnActive && currentCtx?.canLiveSteer?.() !== true) return;
+		// Keep one renderable message per run. When idle, wake once; when steering live,
+		// steer each report so every message stays ordered with live provider steers.
+		const batch = pending.splice(0);
+		if (batch.length === 0) return;
+		const steering = turnActive || currentCtx?.isIdle() === false;
+		for (const [index, snapshot] of batch.entries()) {
+			pi.sendMessage(notification(snapshot), {
+				triggerTurn: steering ? true : index === batch.length - 1,
+				deliverAs: "steer",
+			});
+		}
+	};
 	const notify = (run: SubagentRun): void => {
 		if (disposed) return;
-		pi.sendMessage<SubagentNotificationDetails>(
-			{
-				customType: SUBAGENT_NOTIFICATION_TYPE,
-				content: formatNotification(run),
-				display: true,
-				details: { run: toSnapshot(run) },
-			},
-			{ triggerTurn: true, deliverAs: "followUp" },
-		);
+		pending.push(toSnapshot(run));
+		if (wakeTimer) return;
+		wakeTimer = setTimeout(flushPending, NOTIFY_DEBOUNCE_MS);
 	};
 
 	const startRun = (
@@ -258,8 +281,25 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		refreshStatus();
 	});
 
+	pi.on("turn_start", () => {
+		turnActive = true;
+	});
+
+	pi.on("turn_end", (event) => {
+		turnActive = false;
+		clearTimeout(wakeTimer);
+		wakeTimer = undefined;
+		if (!pending.length) return;
+		const reports = pending.splice(0).map((run) => ({ type: "custom_message" as const, ...notification(run) }));
+		return {
+			entries: [...event.entries, ...reports],
+			continue: event.outcome === "completed",
+		};
+	});
+
 	pi.on("session_shutdown", async () => {
 		disposed = true;
+		clearTimeout(wakeTimer);
 		for (const run of runs.values()) run.controller.abort();
 		currentCtx?.ui.setStatus(SUBAGENT_STATUS_KEY, undefined);
 	});

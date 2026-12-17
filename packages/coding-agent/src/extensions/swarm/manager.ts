@@ -120,6 +120,7 @@ export interface SwarmManagerOptions {
 	onCoordinatorModelSwitch?: (model: Model<Api>) => Promise<boolean>;
 	onCoordinatorThinkingLevelSwitch?: (level: ThinkingLevel) => void;
 	onStateChange?: () => void;
+	canLiveSteer?: () => boolean;
 }
 
 interface PendingWakeup {
@@ -228,6 +229,7 @@ export class SwarmManager {
 	private readonly onCoordinatorModelSwitch?: (model: Model<Api>) => Promise<boolean>;
 	private readonly onCoordinatorThinkingLevelSwitch?: (level: ThinkingLevel) => void;
 	private readonly onStateChange?: () => void;
+	private readonly canLiveSteer?: () => boolean;
 
 	private manifest: SwarmManifest | undefined;
 	private posts: SwarmBoardPost[] = [];
@@ -258,6 +260,7 @@ export class SwarmManager {
 		this.onCoordinatorModelSwitch = options.onCoordinatorModelSwitch;
 		this.onCoordinatorThinkingLevelSwitch = options.onCoordinatorThinkingLevelSwitch;
 		this.onStateChange = options.onStateChange;
+		this.canLiveSteer = options.canLiveSteer;
 	}
 
 	subscribe(listener: () => void): () => void {
@@ -1152,20 +1155,20 @@ export class SwarmManager {
 
 	beginCoordinatorTurn(): void {
 		this.coordinatorTurnActive = true;
-		clearTimeout(this.coordinatorTimer);
-		this.coordinatorTimer = undefined;
 	}
 
 	endCoordinatorTurn(): SwarmBoardPost[] {
 		this.coordinatorTurnActive = false;
+		clearTimeout(this.coordinatorTimer);
+		this.coordinatorTimer = undefined;
 		return this.takeCoordinatorPosts();
 	}
 
 	private scheduleCoordinatorNotification(immediate: boolean): void {
 		if (this.disposed) return;
 		this.coordinatorNotificationPending = true;
-		if (this.coordinatorTurnActive) return;
 		if (immediate || this.debounceMs <= 0) {
+			if (this.coordinatorTurnActive && !this.canLiveSteer?.()) return;
 			clearTimeout(this.coordinatorTimer);
 			this.flushCoordinatorNotifications();
 		} else if (!this.coordinatorTimer) {
@@ -1175,6 +1178,7 @@ export class SwarmManager {
 
 	private flushCoordinatorNotifications(): void {
 		this.coordinatorTimer = undefined;
+		if (this.coordinatorTurnActive && !this.canLiveSteer?.()) return;
 		const posts = this.takeCoordinatorPosts();
 		if (posts.length > 0) this.onCoordinatorNotify?.(posts, this.getSnapshot()!);
 	}

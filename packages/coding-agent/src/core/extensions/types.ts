@@ -383,6 +383,8 @@ export interface ExtensionContext {
 	thinkingLevel?: ThinkingLevel;
 	/** Whether the agent is idle (not streaming) */
 	isIdle(): boolean;
+	/** Whether an active provider extension can live-steer the current streaming turn right now. */
+	canLiveSteer?(): boolean;
 	/** Whether project-local trust is active for this context. */
 	isProjectTrusted(): boolean;
 	/** The current abort signal, or undefined when the agent is not streaming. */
@@ -1276,6 +1278,22 @@ export type InputEventResult =
 	| { action: "transform"; text: string; images?: ImageContent[] }
 	| { action: "handled" };
 
+/**
+ * Fired when a custom message is queued via `sendMessage(..., { deliverAs: "steer" })`
+ * during streaming, or with `message: undefined` to probe whether an active provider
+ * supports live mid-turn steering right now.
+ */
+export interface MessageSteerEvent {
+	type: "message_steer";
+	message?: CustomMessage;
+}
+
+/** Result from message_steer event handler */
+export interface MessageSteerEventResult {
+	/** True if a provider accepted live steering (or can accept it when probing). */
+	live?: boolean;
+}
+
 // ============================================================================
 // Tool Events
 // ============================================================================
@@ -1523,6 +1541,7 @@ export type ExtensionEvent =
 	| ThinkingLevelSelectEvent
 	| UserBashEvent
 	| InputEvent
+	| MessageSteerEvent
 	| ToolCallEvent
 	| ToolResultEvent;
 
@@ -1778,6 +1797,7 @@ export interface ExtensionAPI {
 	on(event: "tool_result", handler: ExtensionHandler<ToolResultEvent, ToolResultEventResult>): () => void;
 	on(event: "user_bash", handler: ExtensionHandler<UserBashEvent, UserBashEventResult>): () => void;
 	on(event: "input", handler: ExtensionHandler<InputEvent, InputEventResult>): () => void;
+	on(event: "message_steer", handler: ExtensionHandler<MessageSteerEvent, MessageSteerEventResult>): () => void;
 
 	// =========================================================================
 	// Tool Registration

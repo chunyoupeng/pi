@@ -2584,6 +2584,7 @@ export class AgentSession {
 				this.agent.followUp(appMessage);
 			} else {
 				this.agent.steer(appMessage);
+				void this._extensionRunner.emitMessageSteer(appMessage);
 			}
 		} else if (options?.triggerTurn) {
 			if (this._isEmittingAgentSettled) {

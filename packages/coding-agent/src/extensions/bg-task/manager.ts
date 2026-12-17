@@ -55,6 +55,7 @@ export interface BgTaskManagerOptions {
 	onNotify: (events: BgTaskEvent[]) => void;
 	onPersist?: (snapshot: BgTaskSnapshot) => void;
 	onStateChange?: () => void;
+	canLiveSteer?: () => boolean;
 	spawner?: BgProcessSpawner;
 	createLogStream?: () => OutputFileStream;
 	graceSeconds?: number;
@@ -234,6 +235,7 @@ export class BgTaskManager {
 	private readonly onNotify: BgTaskManagerOptions["onNotify"];
 	private readonly onPersist: BgTaskManagerOptions["onPersist"];
 	private readonly onStateChange: BgTaskManagerOptions["onStateChange"];
+	private readonly canLiveSteer: BgTaskManagerOptions["canLiveSteer"];
 	private readonly spawner: BgProcessSpawner;
 	private readonly createLogStream: () => OutputFileStream;
 	private readonly graceSeconds: number;
@@ -245,6 +247,7 @@ export class BgTaskManager {
 		this.onNotify = options.onNotify;
 		this.onPersist = options.onPersist;
 		this.onStateChange = options.onStateChange;
+		this.canLiveSteer = options.canLiveSteer;
 		this.spawner = options.spawner ?? defaultBgProcessSpawner;
 		this.checkCwdExists = options.spawner === undefined;
 		this.createLogStream = options.createLogStream ?? (() => createOutputFileStream("pi-bg-task", ".log"));
@@ -771,19 +774,18 @@ export class BgTaskManager {
 
 	beginTurn(): void {
 		this.turnActive = true;
-		clearTimeout(this.debounceTimer);
-		this.debounceTimer = undefined;
 	}
 
 	endTurn(): BgTaskEvent[] {
 		this.turnActive = false;
+		clearTimeout(this.debounceTimer);
+		this.debounceTimer = undefined;
 		return this.takeEvents();
 	}
 
 	private enqueueEvent(event: BgTaskEvent): void {
 		if (this.disposed) return;
 		this.pendingEvents.push(event);
-		if (this.turnActive) return;
 		if (this.debounceMs <= 0) {
 			this.flushEvents();
 			return;
@@ -797,6 +799,7 @@ export class BgTaskManager {
 	}
 
 	private flushEvents(): void {
+		if (this.turnActive && !this.canLiveSteer?.()) return;
 		const batch = this.takeEvents();
 		if (batch.length > 0) this.onNotify(batch);
 	}

@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { getSystemMessageText, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,9 +40,11 @@ describe("subagent built-in extension", () => {
 		rmSync(agentDir, { recursive: true, force: true });
 	});
 
-	async function setup(): Promise<Harness> {
+	async function setup(
+		extraExtensions: NonNullable<Parameters<typeof createHarness>[0]>["extensionFactories"] = [],
+	): Promise<Harness> {
 		const harness = await createHarness({
-			extensionFactories: [subagentExtension],
+			extensionFactories: [subagentExtension, ...(extraExtensions ?? [])],
 			models: [
 				{ id: "model-a", name: "Model Alpha", reasoning: false },
 				{ id: "model-b", name: "Model Beta", reasoning: true },
@@ -63,6 +66,16 @@ describe("subagent built-in extension", () => {
 				prompt: "Do the task.",
 				...args,
 			}),
+			{ stopReason: "toolUse" },
+		);
+	}
+
+	function delegatePair() {
+		return fauxAssistantMessage(
+			[
+				fauxToolCall("agent", { description: "Parser", prompt: "Find the parser" }),
+				fauxToolCall("agent", { description: "Tests", prompt: "Find the tests" }),
+			],
 			{ stopReason: "toolUse" },
 		);
 	}
@@ -97,15 +110,139 @@ describe("subagent built-in extension", () => {
 		});
 	});
 
-	it("always runs in the background and wakes the main agent with the report", async () => {
+	it("delivers completed and failed subagents together before the next request in a tool loop", async () => {
 		const harness = await setup();
+		const release = Promise.withResolvers<void>();
+		const requests: string[] = [];
+		writeFileSync(join(harness.tempDir, "README.md"), "Project overview");
+		const route = async (context: TranscriptContext) => {
+			const { text } = requestInfo(context);
+			if (isSubagentRequest(context)) {
+				await release.promise;
+				return text.includes("Find the parser")
+					? fauxAssistantMessage("Found src/parse.ts")
+					: fauxAssistantMessage("", { stopReason: "error", errorMessage: "Connection closed" });
+			}
+			requests.push(text);
+			if (requests.length === 1) return delegatePair();
+			if (requests.length === 2) {
+				release.resolve();
+				// Let both faux subagents finish while the main turn is still active.
+				await setImmediate();
+				return fauxAssistantMessage(fauxToolCall("read", { path: "README.md" }), { stopReason: "toolUse" });
+			}
+			return fauxAssistantMessage("Done.");
+		};
+		harness.setResponses([route, route, route, route, route]);
+
+		await harness.session.prompt("Inspect the project");
+
+		expect(requests[2]).toContain("Project overview");
+		expect(requests[2]).toContain("Found src/parse.ts");
+		expect(requests[2]).toContain("Error: Connection closed");
+		expect(harness.faux.state.callCount).toBe(5);
+		expect(harness.eventsOfType("agent_settled")).toHaveLength(1);
+	});
+
+	it("wakes the idle agent once for simultaneous reports", async () => {
+		const harness = await setup();
+		const release = Promise.withResolvers<void>();
+		const route = async (context: TranscriptContext) => {
+			if (!isSubagentRequest(context)) return fauxAssistantMessage("Started.");
+			await release.promise;
+			return fauxAssistantMessage(
+				requestInfo(context).text.includes("Find the parser") ? "parse.ts" : "parse.test.ts",
+			);
+		};
+		let wakeRequest = "";
+		harness.setResponses([
+			delegatePair(),
+			route,
+			route,
+			route,
+			(context) => {
+				wakeRequest = requestInfo(context).text;
+				return fauxAssistantMessage("Done.");
+			},
+		]);
+
+		await harness.session.prompt("Locate the files");
+		await waitForSettledRuns(harness, 1);
+		release.resolve();
+		await waitForSettledRuns(harness, 2);
+
+		expect(wakeRequest).toContain("parse.ts");
+		expect(wakeRequest).toContain("parse.test.ts");
+		expect(harness.faux.state.callCount).toBe(5);
+	});
+
+	it("live-steers mid-turn via message_steer for every completed subagent when the active provider supports live steering", async () => {
+		const steered: string[] = [];
+		const releaseSubagents = Promise.withResolvers<void>();
+		const releaseMainTurn2 = Promise.withResolvers<void>();
+		const bothSteered = Promise.withResolvers<void>();
+		let liveSteerable = false;
+		const harness = await setup([
+			(pi) => {
+				pi.on("message_steer", (event) => {
+					if (!liveSteerable) return;
+					if (!event.message) return { live: true };
+					steered.push(
+						typeof event.message.content === "string"
+							? event.message.content
+							: event.message.content.map((b) => (b.type === "text" ? b.text : "")).join(""),
+					);
+					if (steered.length === 2) bothSteered.resolve();
+					return { live: true };
+				});
+			},
+		]);
+
+		let mainTurns = 0;
+		const mainRequests: string[] = [];
+		const route = async (context: TranscriptContext) => {
+			const { text } = requestInfo(context);
+			if (isSubagentRequest(context)) {
+				await releaseSubagents.promise;
+				return fauxAssistantMessage(text.includes("Find the parser") ? "Found parser.ts" : "Found tests.ts");
+			}
+			mainTurns++;
+			mainRequests.push(text);
+			if (mainTurns === 1) return delegatePair();
+			if (mainTurns === 2) {
+				liveSteerable = true;
+				releaseSubagents.resolve();
+				await releaseMainTurn2.promise;
+				liveSteerable = false;
+				return fauxAssistantMessage("Yielded mid-turn.");
+			}
+			return fauxAssistantMessage("Handled live subagent report.");
+		};
+		harness.setResponses([route, route, route, route, route, route]);
+
+		const promptPromise = harness.session.prompt("Inspect the project");
+		await bothSteered.promise;
+		expect(steered).toHaveLength(2);
+		expect(steered.join("\n")).toContain("Found parser.ts");
+		expect(steered.join("\n")).toContain("Found tests.ts");
+		releaseMainTurn2.resolve();
+		await promptPromise;
+
+		const finalRequest = mainRequests[mainRequests.length - 1] ?? "";
+		expect(finalRequest).toContain("Found parser.ts");
+		expect(finalRequest).toContain("Found tests.ts");
+	});
+
+	it("always runs in the background and wakes the idle main agent with the report", async () => {
+		const harness = await setup();
+		const release = Promise.withResolvers<void>();
 		const subagentTexts: string[] = [];
 		// Main and subagent requests interleave nondeterministically, so every step routes by request.
 		const route = (context: TranscriptContext) => {
 			const info = requestInfo(context);
 			if (isSubagentRequest(context)) {
 				subagentTexts.push(info.text);
-				return fauxAssistantMessage("Found the parser in src/parse.ts:42.");
+				return release.promise.then(() => fauxAssistantMessage("Found the parser in src/parse.ts:42."));
 			}
 			if (info.text.includes("[Subagent completed: agent-1 (Explore)]")) {
 				expect(info.text).toContain("Found the parser in src/parse.ts:42.");
@@ -124,6 +261,8 @@ describe("subagent built-in extension", () => {
 		harness.setResponses([route, route, route, route]);
 
 		await harness.session.prompt("Where is the parser?");
+		await waitForSettledRuns(harness, 1);
+		release.resolve();
 		await waitForSettledRuns(harness, 2);
 
 		expect(getAssistantTexts(harness).filter(Boolean)).toEqual([

@@ -818,7 +818,10 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 		const storageRoot = makeTempDir("pi-swarm-int-");
 		tempDirs.push(storageRoot);
 		const factory = createSwarmExtension({ storageRoot, debounceMs: 10, ...extOpts });
-		const harness = await createHarness({ ...options, extensionFactories: [factory] });
+		const harness = await createHarness({
+			...options,
+			extensionFactories: [factory, ...(options.extensionFactories ?? [])],
+		});
 		harnesses.push(harness);
 		return { harness, storageRoot };
 	}
@@ -972,6 +975,64 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 		expect(updates[0]).toContain("Build finished.");
 		expect(updates[0]).toContain("Tests passed.");
 		expect(harness.faux.state.callCount).toBe(3);
+	});
+
+	it("live-steers the coordinator mid-turn via message_steer when the active provider supports live steering", async () => {
+		const { factory, workers } = createFakeWorkerFactory();
+		const steered: string[] = [];
+		const releaseTurn2 = Promise.withResolvers<void>();
+		const liveSteerArrived = Promise.withResolvers<void>();
+		let liveSteerable = false;
+		const { harness } = await setup(
+			{
+				extensionFactories: [
+					(pi) => {
+						pi.on("message_steer", (event) => {
+							if (!liveSteerable) return;
+							if (!event.message) return { live: true };
+							steered.push(
+								typeof event.message.content === "string"
+									? event.message.content
+									: event.message.content.map((b) => (b.type === "text" ? b.text : "")).join(""),
+							);
+							liveSteerArrived.resolve();
+							return { live: true };
+						});
+					},
+				],
+			},
+			{ workerFactory: factory, debounceMs: 5 },
+		);
+
+		let turn3Text = "";
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("swarm", { action: "add", name: "builder", brief: "Build" }), {
+				stopReason: "toolUse",
+			}),
+			async () => {
+				liveSteerable = true;
+				const board = workers.get("builder")![0]!.input.swarmTools.find((tool) => tool.name === "board")!;
+				await board.execute("urgent", { action: "post", message: "@coordinator Urgent build failure!" });
+				await releaseTurn2.promise;
+				liveSteerable = false;
+				return fauxAssistantMessage("Yielded on swarm steer.");
+			},
+			(context) => {
+				turn3Text = context.messages.map(getMessageText).join("\n");
+				return fauxAssistantMessage("Handled urgent swarm update.");
+			},
+		]);
+
+		const promptPromise = harness.session.prompt("Coordinate a build");
+		await liveSteerArrived.promise;
+		expect(steered).toHaveLength(1);
+		expect(steered[0]).toContain("[Swarm board update:");
+		expect(steered[0]).toContain("Urgent build failure!");
+		releaseTurn2.resolve();
+		await promptPromise;
+
+		expect(turn3Text).toContain("Urgent build failure!");
+		expect(getAssistantTexts(harness)).toContain("Handled urgent swarm update.");
 	});
 
 	it("forks coordinator conversation history into a worker when fork='coordinator' is requested", async () => {

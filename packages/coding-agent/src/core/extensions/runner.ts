@@ -15,6 +15,7 @@ import { type Theme, theme } from "../../modes/interactive/theme/theme.ts";
 import type { CacheWarmingAction } from "../cache-warmer.ts";
 import type { ResourceDiagnostic } from "../diagnostics.ts";
 import type { KeybindingsConfig } from "../keybindings.ts";
+import type { CustomMessage } from "../messages.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import type { SessionManager } from "../session-manager.ts";
@@ -66,6 +67,8 @@ import type {
 	MessageEndEvent,
 	MessageEndEventResult,
 	MessageRenderer,
+	MessageSteerEvent,
+	MessageSteerEventResult,
 	ProjectTrustContext,
 	ProjectTrustEvent,
 	ProjectTrustEventResult,
@@ -196,6 +199,7 @@ type RunnerEmitEvent = Exclude<
 	| MessageEndEvent
 	| ResourcesDiscoverEvent
 	| InputEvent
+	| MessageSteerEvent
 	| TurnEndEvent
 	| AgentBeforeSettleEvent
 >;
@@ -946,6 +950,10 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.isIdleFn();
 			},
+			canLiveSteer: () => {
+				runner.assertActive();
+				return runner.canLiveSteer();
+			},
 			isProjectTrusted: () => {
 				runner.assertActive();
 				return runner.isProjectTrustedFn();
@@ -1581,5 +1589,64 @@ export class ExtensionRunner {
 		return currentText !== text || currentImages !== images
 			? { action: "transform", text: currentText, images: currentImages }
 			: { action: "continue" };
+	}
+
+	/** Synchronously probe whether any extension can live-steer the active turn right now. */
+	canLiveSteer(): boolean {
+		const ctx = this.createContext();
+		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "message_steer")) {
+			for (const handler of handlers) {
+				try {
+					const event: MessageSteerEvent = { type: "message_steer" };
+					const result = handler(event, ctx) as
+						| MessageSteerEventResult
+						| Promise<MessageSteerEventResult | undefined>
+						| undefined;
+					if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+						void Promise.resolve(result).catch((err) => {
+							this.emitError({
+								extensionPath: ext.path,
+								event: "message_steer",
+								error: err instanceof Error ? err.message : String(err),
+								stack: err instanceof Error ? err.stack : undefined,
+							});
+						});
+						continue;
+					}
+					if ((result as MessageSteerEventResult | undefined)?.live) return true;
+				} catch (err) {
+					this.emitError({
+						extensionPath: ext.path,
+						event: "message_steer",
+						error: err instanceof Error ? err.message : String(err),
+						stack: err instanceof Error ? err.stack : undefined,
+					});
+				}
+			}
+		}
+		return false;
+	}
+
+	/** Emit message_steer when a custom message is queued to steer an active streaming turn. */
+	async emitMessageSteer(message: CustomMessage): Promise<boolean> {
+		const ctx = this.createContext();
+		let live = false;
+		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "message_steer")) {
+			for (const handler of handlers) {
+				try {
+					const event: MessageSteerEvent = { type: "message_steer", message };
+					const result = (await handler(event, ctx)) as MessageSteerEventResult | undefined;
+					if (result?.live) live = true;
+				} catch (err) {
+					this.emitError({
+						extensionPath: ext.path,
+						event: "message_steer",
+						error: err instanceof Error ? err.message : String(err),
+						stack: err instanceof Error ? err.stack : undefined,
+					});
+				}
+			}
+		}
+		return live;
 	}
 }

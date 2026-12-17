@@ -257,6 +257,7 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 				pi.appendEntry<SwarmLinkEntry>(SWARM_ENTRY_TYPE, entry);
 			},
 			onStateChange: refreshStatus,
+			canLiveSteer: () => currentCtx?.canLiveSteer?.() === true,
 			onCoordinatorNotify: (posts, snapshot) => {
 				pi.sendMessage(coordinatorNotification(posts, snapshot), { triggerTurn: true, deliverAs: "steer" });
 			},

@@ -324,7 +324,10 @@ describe("bg-task built-in extension integration", () => {
 		extOpts?: Parameters<typeof createBgTaskExtension>[0],
 	): Promise<Harness> {
 		const factory = extOpts ? createBgTaskExtension(extOpts) : bgTaskExtension;
-		const harness = await createHarness({ ...options, extensionFactories: [factory] });
+		const harness = await createHarness({
+			...options,
+			extensionFactories: [factory, ...(options.extensionFactories ?? [])],
+		});
 		harnesses.push(harness);
 		return harness;
 	}
@@ -528,6 +531,64 @@ describe("bg-task built-in extension integration", () => {
 
 		expect(harness.faux.state.callCount).toBe(2);
 		expect(getAssistantTexts(harness)).toContain("Handled queued timer after foreground turn.");
+	});
+
+	it("live-steers mid-turn via message_steer when the active provider supports live steering", async () => {
+		const { spawner, handles } = createFakeSpawner();
+		const steered: string[] = [];
+		const releaseTurn2 = Promise.withResolvers<void>();
+		const liveSteerArrived = Promise.withResolvers<void>();
+		let liveSteerable = false;
+		const harness = await setup(
+			{
+				extensionFactories: [
+					(pi) => {
+						pi.on("message_steer", (event) => {
+							if (!liveSteerable) return;
+							if (!event.message) return { live: true };
+							steered.push(
+								typeof event.message.content === "string"
+									? event.message.content
+									: event.message.content.map((b) => (b.type === "text" ? b.text : "")).join(""),
+							);
+							liveSteerArrived.resolve();
+							return { live: true };
+						});
+					},
+				],
+			},
+			{ spawner, debounceMs: 5 },
+		);
+
+		let turn3Text = "";
+		harness.setResponses([
+			fauxAssistantMessage(
+				fauxToolCall("bg_task", { action: "start", label: "Live build", command: "npm run build" }),
+				{ stopReason: "toolUse" },
+			),
+			async () => {
+				liveSteerable = true;
+				handles[0]!.emitOutput("build ok\n");
+				handles[0]!.finish(0);
+				await releaseTurn2.promise;
+				liveSteerable = false;
+				return fauxAssistantMessage("Yielded on steer.");
+			},
+			(context) => {
+				turn3Text = context.messages.map(getMessageText).join("\n");
+				return fauxAssistantMessage("Reacted to live steer.");
+			},
+		]);
+
+		const promptPromise = harness.session.prompt("Run build and keep working");
+		await liveSteerArrived.promise;
+		expect(steered).toHaveLength(1);
+		expect(steered[0]).toContain("[Background task completed: bg-1");
+		releaseTurn2.resolve();
+		await promptPromise;
+
+		expect(turn3Text).toContain("[Background task completed: bg-1");
+		expect(getAssistantTexts(harness)).toContain("Reacted to live steer.");
 	});
 
 	it("supports /bg commands and cleans up active processes on session_shutdown", async () => {

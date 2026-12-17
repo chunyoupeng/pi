@@ -166,6 +166,7 @@ export function createBgTaskExtension(options?: BgTaskExtensionOptions): Extensi
 				pi.appendEntry<BgTaskSnapshot>(BG_TASK_ENTRY_TYPE, snapshot);
 			},
 			onStateChange: refreshStatus,
+			canLiveSteer: () => currentCtx?.canLiveSteer?.() === true,
 			onNotify: (events) => {
 				pi.sendMessage(taskNotification(events), { triggerTurn: true, deliverAs: "steer" });
 			},

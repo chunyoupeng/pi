@@ -27,7 +27,7 @@
 - Fixed activity groups replayed from a session with `collapseToolOutput` off showing their first call and its output, with a blinking bullet, instead of their newest call
 - Fixed edits made through `codemode` hiding their diffs; applied edits now stay visible in the terminal and desktop UI, including collapsed groups and scripts that fail after editing
 - Fixed `pi -p` printing nothing when an extension adds hidden tool results after the final reply
-- Swarm and background task updates now arrive together before the next model response instead of triggering separate replies after the agent finishes. Swarm skips posts the coordinator already read on the board.
+- Swarm, background task, and subagent updates now arrive together before the next model response instead of triggering separate replies after the agent finishes. Swarm skips posts the coordinator already read on the board.
 
 ## [1.10.0] - 2026-12-11
 
