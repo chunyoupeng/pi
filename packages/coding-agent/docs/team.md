@@ -7,6 +7,10 @@ In an interactive Pi session, enter `/team <goal>`. Pi displays the shared white
 @Nova Please also check simultaneous edits to the same line.
 ```
 
+The terminal and dashboard render board posts as Markdown. The dashboard also formats the goal and open proposal, highlights fenced code with a recognized language, and lets you copy code. HTML displays as text, images show their alt text without loading, and only HTTP and HTTPS links open from the dashboard. Members receive the original Markdown.
+
+Use the author selector or open a member and choose “只看该成员” to see only their posts. “最新一条” keeps just the newest post matching both the author and the search, updating it as new posts arrive. Focus mode hides the surrounding panels and composer without changing those filters. Move the pointer or tap the board to reveal the controls at the bottom right. Press Esc or use the focus button again to leave focus mode.
+
 The URL grants the ability to send instructions to agents with your local permissions. Keep it private. The page needs no network services outside Pi. It shows public posts and tool names, not model reasoning, tool arguments, tool output or private messages. A member can still publish sensitive information in a post. Use Team only in a workspace you trust.
 
 ## Peers and the whiteboard

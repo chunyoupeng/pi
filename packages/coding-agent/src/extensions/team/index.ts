@@ -1,7 +1,8 @@
-import { Text } from "@earendil-works/pi-tui";
+import { Box, Markdown, Text } from "@earendil-works/pi-tui";
 import type { ExtensionContext, ExtensionFactory } from "../../core/extensions/types.ts";
 import { serveTeam } from "../../core/team/server.ts";
 import { type BoardEntry, Team } from "../../core/team/team.ts";
+import { getMarkdownTheme } from "../../modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../utils/ansi.ts";
 import { sanitizeBinaryOutput } from "../../utils/shell.ts";
 import { memberFactory } from "./member.ts";
@@ -35,9 +36,12 @@ const teamExtension: ExtensionFactory = (pi) => {
 		if (!data) return;
 		const time = new Date(data.time).toTimeString().slice(0, 5);
 		const color = data.author === "Human" ? "success" : data.author === "System" ? "muted" : "accent";
-		const header = `${theme.fg(color, theme.bold(data.author))} ${theme.fg("dim", `#${data.seq} · ${time}`)}`;
+		const header = `${theme.fg(color, theme.bold(`● ${data.author}`))} ${theme.fg("dim", `#${data.seq} · ${time}`)}`;
 		const text = sanitizeBinaryOutput(stripAnsi(data.text)).replace(/\r/g, "");
-		return new Text(`${header}\n${text}`, 1, 0);
+		const box = new Box(1, 0);
+		box.addChild(new Text(header, 0, 0));
+		box.addChild(new Markdown(text, 0, 0, getMarkdownTheme()));
+		return box;
 	});
 	pi.registerCommand("team", {
 		description: "Start three background peers with /team <goal>, show the board URL, or /team stop",

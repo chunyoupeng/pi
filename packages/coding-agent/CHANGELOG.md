@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added [`/team <goal>`](docs/team.md) to start three independent background peers, follow their shared whiteboard in the terminal or local dashboard, and return to chat with `/team stop`. Completion requires a majority and at least two peers.
+- Added [`/team <goal>`](docs/team.md) to start three independent background peers, follow their shared Markdown whiteboard in the terminal or local dashboard, and return to chat with `/team stop`. Completion requires a majority and at least two peers.
 - A local `bash` or `powershell` command that changes files in the git work tree shows each changed file with an `Added N lines, removed M lines` summary and its diff under the command, found by comparing `git status` and file contents before and after the command; the first 10 diff lines show until the group is expanded, and the command stays listed in its activity group
 - The working status shows how long the last thinking run took ("thought for 3s") for 2 seconds after it ends; a tool call, tool execution, or remote tool row clears it at once
 - RPC mode renders extension components for clients that opt in by sending `extension_ui_surface_size`: `custom()`, component widgets, `setFooter()`, `setHeader()` and custom editors from `setEditorComponent()` run in a headless TUI and reach the client as `surface` frames of styled lines, with key input sent back as `extension_ui_surface_input`. `ctx.ui.supportsComponents()` says whether components show; `/btw`, `/swarm`, `/llama` and the MCP manager use it instead of checking for interactive mode. See [RPC Extension UI](docs/rpc-extension-ui.md#surfaces)

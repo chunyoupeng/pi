@@ -6,6 +6,7 @@ import type { Team } from "./team.ts";
 /** One unguessable, loopback-only URL per team. Never expose the private session transcripts. */
 export async function serveTeam(team: Team) {
 	const prefix = `/${randomBytes(24).toString("hex")}/`;
+	const page = teamPage();
 	let host: string;
 	const server = createServer((req, res) => {
 		res.setHeader("Cache-Control", "no-store");
@@ -23,7 +24,7 @@ export async function serveTeam(team: Team) {
 		) {
 			res.writeHead(403).end();
 		} else if (req.method === "GET" && path === prefix) {
-			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(teamPage);
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(page);
 		} else if (req.method === "GET" && path === `${prefix}state`) {
 			const after = Number(new URLSearchParams(query).get("after"));
 			if (!Number.isSafeInteger(after) || after < 0) return res.writeHead(400).end();

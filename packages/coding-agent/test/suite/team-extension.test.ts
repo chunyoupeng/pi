@@ -13,6 +13,8 @@ import { emitSessionShutdownEvent } from "../../src/core/extensions/runner.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { builtInExtensions } from "../../src/extensions/index.ts";
 import teamExtension from "../../src/extensions/team/index.ts";
+import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
+import { stripAnsi } from "../../src/utils/ansi.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness } from "./harness.ts";
 
 let harness: Harness;
@@ -100,6 +102,34 @@ describe("built-in Team", () => {
 			);
 		}
 		expect(session.extensionRunner.getEntryRenderer("team-board")).toBeDefined();
+	});
+
+	it("renders Markdown in public entries without interpreting terminal controls", async () => {
+		initTheme("dark");
+		const { session } = await setup();
+		const render = session.extensionRunner.getEntryRenderer("team-board")!;
+		const component = render(
+			{
+				type: "custom",
+				customType: "team-board",
+				id: "board",
+				parentId: null,
+				timestamp: new Date().toISOString(),
+				data: {
+					author: "Nova",
+					seq: 4,
+					time: Date.now(),
+					kind: "message",
+					text: "**Ready** \x1b[2J\r\n- verified",
+				},
+			},
+			{ expanded: false, keyText: () => "", keyHint: () => "" },
+			theme,
+		);
+		const output = component!.render(60).join("\n");
+		expect(output).not.toContain("\x1b[2J");
+		expect(stripAnsi(output)).toMatch(/Nova #4 .*\n\s*Ready\s+.*verified/);
+		expect(output).not.toContain("**");
 	});
 
 	it("broadcasts terminal and dashboard input once, then stops and restores ordinary chat", async () => {

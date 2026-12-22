@@ -1,5 +1,14 @@
-// Self-contained so the local team server works in a standalone pi binary, too.
-export const teamPage = `<!doctype html>
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { getExportTemplateDir } from "../../config.ts";
+
+// Use the same offline scripts as HTML export, including in standalone binaries.
+export function teamPage(): string {
+	const vendor = join(getExportTemplateDir(), "vendor");
+	const scripts = ["marked", "marked-cjk-friendly", "highlight"]
+		.map((name) => `<script>${readFileSync(join(vendor, `${name}.min.js`), "utf8")}</script>`)
+		.join("\n");
+	return String.raw`<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -8,60 +17,83 @@ export const teamPage = `<!doctype html>
 <title>团队观测台 · pi</title>
 <style>
 :root {
-	--paper: #faf9f5; --ink: #23241f; --muted: #706f66; --line: #deddd4;
-	--accent: #b9441b; --green: #217053; --gutter: clamp(20px, 4vw, 56px);
+	color-scheme: light;
+	--paper: #f3f5f8; --surface: #fff; --soft: #f5f7fa; --line: #e4e8ee;
+	--ink: #192330; --muted: #647184; --accent: #076f68; --tint: #e4f5f1;
+	--violet: #7756a5; --error: #b53635; --shadow: 0 6px 28px #1e394508, 0 1px 3px #1e394505;
+	--pad: clamp(18px, 2.5vw, 38px);
 	--mono: ui-monospace, 'SFMono-Regular', Consolas, monospace;
 	font: 15px/1.6 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
 	background: var(--paper); color: var(--ink);
 }
-* { box-sizing: border-box }
-body {
-	margin: auto; max-width: 1320px; height: 100vh; height: 100dvh; min-height: 620px;
-	padding: 0 var(--gutter); display: grid; grid-template: auto auto 1fr / minmax(0, 1fr);
+@media (prefers-color-scheme: dark) {
+	:root {
+		color-scheme: dark;
+		--paper: #101419; --surface: #181e25; --soft: #212933; --line: #2c3641;
+		--ink: #e2e9ee; --muted: #9daebf; --accent: #76dfce; --tint: #193c3b;
+		--violet: #c7aff5; --error: #ff9994;
+	}
 }
-button, input, textarea { font: inherit; color: inherit; background: none; border: 0; padding: 0; min-width: 0 }
-button, summary { cursor: pointer }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line) transparent }
+body {
+	margin: auto; max-width: 1440px; height: 100vh; height: 100dvh;
+	padding: 0 var(--pad) var(--pad); display: grid; grid-template-rows: auto minmax(0, 1fr);
+}
+button, input, select, textarea { font: inherit; color: inherit; background: none; border: 0; padding: 0; min-width: 0 }
+button, select, summary { cursor: pointer }
 button:disabled { cursor: default; opacity: .45 }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 [hidden] { display: none !important }
 h1, h2, p, dl { margin: 0 }
-h2 { font-size: 17px; letter-spacing: .03em }
-small, time, dt, summary { font-size: 13px; color: var(--muted) }
+h1, h2 { font-size: 17px; letter-spacing: .02em }
+small, dt, summary { font-size: 13px; color: var(--muted) }
 time, .count { font: 12px var(--mono); color: var(--muted) }
 .row { display: flex; align-items: center; gap: 10px }
-header { height: 68px; justify-content: space-between; border-bottom: 1px solid var(--line); font-weight: 600 }
-.brand { font: bold 29px/1 Georgia, serif; letter-spacing: -.07em }
+header { height: 76px; justify-content: space-between }
+.brand { font: bold 30px/1 Georgia, serif; letter-spacing: -.07em }
 .brand::after { content: '.'; color: var(--accent) }
-#status, .state { font-size: 13px; color: var(--muted); white-space: nowrap }
+header h1 { border-left: 1px solid var(--line); padding-left: 16px; margin-left: 6px; font-size: 15px }
+#status, .state { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap }
+#status, .heading .count { padding: 4px 10px; border-radius: 20px; background: var(--soft) }
 #status::before, .state::before {
-	content: ''; display: inline-block; width: 7px; height: 7px; margin: 0 7px 2px 0;
+	content: ''; display: inline-block; width: 6px; height: 6px; margin: 0 7px 2px 0;
 	background: currentColor; border-radius: 50%;
 }
-#status[data-status=active], [data-state=running] .state { color: var(--green) }
-#status[data-status=offline], #error { color: var(--accent) }
-[data-state=sleeping] .state { color: #625598 }
-.mission { padding: 26px 0 30px; border-bottom: 1px solid var(--ink); justify-content: space-between }
-.label { font-size: 12px; font-weight: 600; letter-spacing: .15em; color: var(--accent); margin-bottom: 6px }
-h1 {
-	font: 600 clamp(23px, 2.2vw, 32px)/1.5 Georgia, 'Songti SC', SimSun, serif;
-	white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em; overflow: auto;
+#status[data-status=active] { color: var(--accent); background: var(--tint); padding: 5px 13px }
+[data-state=running] .state { color: var(--accent) }
+#status[data-status=offline], #error { color: var(--error) }
+[data-state=sleeping] .state { color: var(--violet) }
+main { display: grid; grid-template-columns: clamp(270px, 24vw, 330px) minmax(0, 1fr); gap: 22px }
+aside { display: flex; flex-direction: column; gap: 18px; min-height: 0 }
+.mission, .panel, .board, dialog {
+	background: var(--surface); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow);
 }
-.mission svg { flex: none; width: 170px; height: 84px; margin-right: 2% }
-main { display: grid; grid-template-columns: 29% minmax(0, 1fr); min-height: 0; padding: 26px 0 30px }
-aside { border-right: 1px solid var(--line); padding-right: calc(var(--gutter) * .6); overflow: auto }
-.heading { min-height: 36px; margin-bottom: 16px }
+.mission {
+	position: relative; overflow: hidden; padding: 24px; flex: none; color: #fff; border: 0;
+	background: radial-gradient(ellipse at top right, #2a726e, transparent 78%), #162e38;
+}
+.label { font-size: 12px; font-weight: 600; letter-spacing: .14em; color: #a6eade; margin-bottom: 16px }
+.mission svg { position: absolute; top: -15px; right: -18px; width: 140px; color: #b1eeda; opacity: .7 }
+#goal { font-size: 18px; font-weight: 550; line-height: 1.55; max-height: 24dvh; overflow: auto; position: relative }
+#goal :is(h1,h2,h3,h4,h5,h6) { font-size: inherit }
+#goal :is(a,mark) { color: #a6eade }
+#goal :is(mark,:not(pre)>code,th,blockquote) { background: #ffffff16; color: inherit }
+.panel { padding: 20px 12px 12px; overflow: auto; flex: 1 }
+.panel .heading { margin: 0 10px 14px }
+.heading .count { font-size: 12px; padding: 3px 8px }
 .member {
-	width: 100%; padding: 13px 8px; text-align: left; gap: 14px; border-radius: 12px;
+	width: 100%; padding: 14px 10px; text-align: left; gap: 12px; border-radius: 12px;
 	transition: background .15s;
 }
-.member:hover, .member:focus-visible { background: #eeede6 }
+.member:hover, .member:focus-visible, .icon:hover { background: var(--soft) }
 .member span { min-width: 0 }
 .member strong, .member small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
-.member small { margin-top: 2px }
+.member small { font: 12px/1.5 var(--mono); margin-top: 2px }
+.member .face { font-size: 13px }
 .member .state { margin-left: auto }
 [data-state=killed] { filter: grayscale(1); color: var(--muted) }
 #archive { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px }
-summary { padding: 4px 0 }
+summary { padding: 4px 10px }
 /* The same little face identifies a member in both the roster and the log. */
 .face {
 	--tint: #f6a278; width: 2.8em; height: 2.8em; flex: none; position: relative;
@@ -90,123 +122,187 @@ summary { padding: 4px 0 }
 	@keyframes float { 50% { transform: translateY(-3px) rotate(4deg) } }
 	@keyframes blink { 0%, 44%, 48%, 100% { transform: none } 46% { transform: scaleY(.1) } }
 }
-.board { display: flex; flex-direction: column; min-height: 0; padding-left: var(--gutter) }
-.search {
-	margin-left: auto; width: min(45%, 215px); padding: 5px 11px; gap: 8px;
-	border: 1px solid var(--line); border-radius: 8px; color: var(--muted); font-size: 14px;
+.board { display: flex; flex-direction: column; min-height: 0; overflow: hidden }
+.board .heading { padding: 17px var(--pad); border-bottom: 1px solid var(--line); flex-wrap: wrap }
+.search, select, .icon, #recent {
+	height: 34px; border-radius: 9px; color: var(--muted); font-size: 13px;
 }
+.search, select, #recent { border: 1px solid var(--line); background: var(--surface); padding: 0 9px }
+.search { margin-left: auto; flex: 1; min-width: 70px; max-width: 220px; gap: 7px; background: var(--soft) }
 .search input { width: 100%; color: var(--ink) }
 .search input:focus-visible, textarea:focus-visible { outline: none }
-.search:focus-within, .compose:focus-within { border-color: var(--ink) }
-#proposal { background: #f5efde; padding: 12px 16px; border-radius: 10px; max-height: 25%; overflow: auto; font-size: 14px }
-#vote { color: #8d4b10; font-size: 13px }
+.search:focus-within, .compose:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--tint) }
+.icon { display: grid; place-items: center; width: 34px }
+#recent[aria-pressed=true], #author:has(option:checked:not([value=""])) { color: var(--accent); background: var(--tint); border-color: transparent }
+#proposal { background: var(--tint); padding: 12px var(--pad); max-height: 25%; overflow: auto; font-size: 14px }
+#vote { color: var(--accent); font-size: 13px }
 #feed { flex: 1; min-height: 0; position: relative }
-#log { height: 100%; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin }
+#log { height: 100%; overflow: auto; overscroll-behavior: contain; padding-inline: var(--pad) }
 #empty { text-align: center; padding-top: 12vh; color: var(--muted) }
-article { display: flex; gap: 14px; padding: 18px 10px 18px 0 }
-article + article { border-top: 1px solid #e9e7df }
-article .face, .initial { font-size: 11px; margin-top: 2px }
+article { display: flex; gap: 16px; padding: 23px 0 }
+article:not([hidden]) ~ article { border-top: 1px solid var(--line) }
+article .face, .initial { font-size: 12px; margin-top: 2px }
 .initial {
 	width: 2.8em; line-height: 2.8em; text-align: center; flex: none; align-self: flex-start;
-	background: #e9e8e1; border-radius: 50%; color: var(--muted); font-weight: bold;
+	background: var(--soft); border-radius: 50%; color: var(--muted); font-weight: bold;
 }
-.human .initial, .send { background: var(--ink); color: white }
+.human .initial { background: var(--tint); color: var(--accent) }
 article > div { flex: 1; min-width: 0 }
-article strong { font-size: 14px }
 article .count { margin-left: auto }
-article p, #question, dd { white-space: pre-wrap; overflow-wrap: anywhere }
-article p { margin-top: 4px; line-height: 1.75 }
-.system { color: #605f55; font-size: 14px }
-mark { background: #faeadd; color: #9d3819; padding: 1px 3px; border-radius: 4px }
+article .md { margin-top: 5px }
+.system { color: var(--muted); font-size: 13px; padding: 14px 0 }
+.system .initial { font-size: 10px; margin-inline: 3px }
+.md, dd { overflow-wrap: anywhere }
+.md { line-height: 1.75 }
+.md :is(p,ul,ol,pre,blockquote,table,hr,.code-block,h1,h2,h3,h4,h5,h6) { margin: .72em 0 }
+.md :is(h1,h2,h3,h4,h5,h6) { font-size: 1.05em; line-height: 1.45; margin-top: 1.15em }
+.md h1 { font-size: 1.4em }
+.md h2 { font-size: 1.23em }
+.md :is(ul,ol) { padding-left: 1.6em }
+.md li::marker, .md a { color: var(--accent) }
+.md a { text-underline-offset: 3px }
+.md li + li { margin-top: .2em }
+.md li:has(>input[type=checkbox]) { list-style: none }
+.md input[type=checkbox] { margin: 0 .45em 0 -1.4em; accent-color: var(--accent) }
+.md blockquote { border-left: 3px solid var(--accent); color: var(--muted); padding: .25em 1em }
+.md hr { border: 0; border-top: 1px solid var(--line) }
+.md table { display: block; max-width: 100%; width: fit-content; overflow: auto; border-collapse: collapse; font-size: .93em }
+.md :is(td,th) { padding: 6px 13px; border: 1px solid var(--line); min-width: 5em }
+.md th { background: var(--soft) }
+.md :first-child { margin-top: 0 }
+.md :last-child { margin-bottom: 0 }
+mark, .md :not(pre) > code { padding: .12em .32em; border-radius: 5px }
+mark { color: var(--accent); background: var(--tint) }
+.md code { font: .9em/1.65 var(--mono) }
+.md :not(pre) > code { color: var(--violet); background: var(--soft) }
+.code-block { overflow: hidden; border-radius: 12px; background: #192431; color: #e0e9f2; font: 14px/1.6 var(--mono) }
+.code-block .row { justify-content: space-between; padding: 6px 16px; font-size: 12px; background: #ffffff09; color: #b7c7d8 }
+.code-block button:hover { color: white }
+.md pre { overflow: auto; margin: 0; padding: 14px 16px; tab-size: 4 }
+.hljs-comment, .hljs-quote { color: #92a4b9 }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal { color: #dcadff }
+.hljs-string, .hljs-attr, .hljs-regexp { color: #93debc }
+.hljs-title, .hljs-built_in, .hljs-name { color: #8ccaff }
+.hljs-number, .hljs-variable, .hljs-type { color: #fac48d }
 #latest {
-	position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); color: white;
+	position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); color: var(--surface);
 	background: var(--ink); padding: 6px 14px; border-radius: 24px; font-size: 13px;
 }
-form { padding-top: 12px; border-top: 1px solid var(--line) }
-.compose { border: 1px solid #cccac0; border-radius: 13px; padding: 10px; background: #fff; gap: 6px }
+form { padding: 12px var(--pad) 18px }
+.compose { border: 1px solid var(--line); border-radius: 14px; padding: 10px; background: var(--soft); gap: 6px; align-items: flex-end }
 textarea { resize: none; flex: 1; padding: 6px; line-height: 1.5; field-sizing: content; max-height: 7em }
-.send { padding: 7px 17px; border-radius: 8px; font-size: 14px; font-weight: 500 }
-.send:hover:not(:disabled), .send:focus-visible { background: var(--accent) }
-#error, #hint { font-size: 13px; margin-top: 6px }
+.send { background: var(--accent); color: var(--surface); padding: 7px 16px; border-radius: 9px; font-size: 14px; font-weight: 600 }
+.send:hover:not(:disabled) { filter: brightness(1.12) }
+#error, #hint { font-size: 12px; margin-top: 8px }
 #hint { display: flex; justify-content: space-between; color: var(--muted) }
-dialog { background: var(--paper); color: inherit; border: 0; border-radius: 18px; padding: 26px; width: min(410px, 92vw) }
-dialog::backdrop { background: #191b1766 }
+dialog { color: inherit; padding: 26px; width: min(410px, 92vw) }
+dialog::backdrop { background: #111b2966; backdrop-filter: blur(4px) }
 dialog .row { gap: 16px }
-#close { margin-left: auto; width: 34px; line-height: 34px; font-size: 24px }
+#close { margin-left: auto; font-size: 24px }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 12px 24px; border-top: 1px solid var(--line); padding: 20px 0; margin-top: 22px }
-dd { margin: 0; font-size: 14px }
-@media (max-width: 980px) {
-	main { grid-template-columns: 245px minmax(0, 1fr) }
-	.member { gap: 10px; padding-inline: 2px }
-	.member .face { font-size: 13px }
-	.board { padding-left: 24px }
+dd { margin: 0; font-size: 14px; white-space: pre-wrap }
+#only { color: var(--accent); font-size: 14px; font-weight: 600 }
+@media (max-width: 940px) {
+	:root { --pad: 16px }
+	main { gap: 14px; grid-template-columns: 240px minmax(0, 1fr) }
+	.member { gap: 9px; padding-inline: 6px }
+	.member .face { font-size: 11px }
+	.board .heading, .controls { gap: 6px }
 }
-@media (max-width: 740px) {
-	:root { --gutter: 16px }
-	header { height: 52px }
-	.mission { padding: 14px 0 }
-	.mission > div { min-width: 0 }
-	.mission svg { display: none }
-	h1 { font-size: 21px; max-height: 3em }
-	main { display: flex; flex-direction: column; padding: 0 0 14px }
-	aside { border: 0; padding: 12px 0; flex: none }
-	.heading { margin-bottom: 4px; min-height: 0 }
-	h2 { font-size: 15px }
-	#roster { display: flex; overflow-x: auto; scrollbar-width: thin; padding-bottom: 4px }
-	#members, #departed { display: flex }
-	.member { width: 80px; flex-direction: column; padding: 12px 2px 2px; gap: 5px; text-align: center; font-size: 14px }
-	.member span { max-width: 100% }
-	.member small { display: none }
-	.member .state { margin: -5px auto 0; font-size: 12px }
-	#archive { border: 0; padding: 0; margin: 0 0 0 10px; align-self: center; flex: none }
+@media (max-width: 760px) {
+	:root { --pad: 14px }
+	body { padding: 0 }
+	header { height: 50px; padding: 0 var(--pad) }
+	main { display: flex; flex-direction: column; gap: 8px }
+	aside { flex: none; padding: 0 var(--pad); gap: 7px }
+	.mission { padding: 10px 14px; display: flex; gap: 12px; align-items: baseline; border-radius: 12px }
+	.mission svg, .panel .heading, .member small, #hint span { display: none }
+	.label { margin: 0; flex: none; font-size: 11px; letter-spacing: 0 }
+	#goal { font-size: 15px; max-height: 3.1em }
+	.panel { padding: 0; border: 0; background: none; box-shadow: none; flex: auto }
+	#roster { display: flex; overflow-x: auto; scrollbar-width: none }
+	#members, #departed { display: flex; gap: 8px }
+	.member { display: grid; grid-template-columns: auto auto; gap: 0 8px; padding: 6px 12px; background: var(--surface); font-size: 13px; line-height: 1.4 }
+	.member .face { grid-row: span 2; font-size: 9px }
+	.member .state { font-size: 11px; margin: 0 }
+	.member .state::before { width: 5px; height: 5px; margin-right: 4px }
+	#archive { border: 0; padding: 0; margin: 0; align-self: center; flex: none }
 	#archive[open] { display: flex; align-items: center }
-	.board { padding: 12px 0 0; border-top: 1px solid var(--line); flex: 1 }
-	article { padding: 14px 4px 14px 0; gap: 10px }
+	.board { flex: 1; border-width: 1px 0 0; border-radius: 16px 16px 0 0 }
+	.board .heading { padding-block: 10px }
+	h2 { font-size: 15px }
+	.search { flex: 1; min-width: 48px }
+	.search input, textarea { font-size: 16px }
+	.search input::placeholder { font-size: 13px }
+	article { padding: 16px 0; gap: 10px }
 	article .face, .initial { font-size: 9px }
-	#proposal { margin-top: 5px; padding: 7px 10px; max-height: 22% }
-	input, textarea { font-size: 16px }
+	#proposal { padding-block: 7px; max-height: 22% }
 	textarea { max-height: 4em }
 	.compose { padding: 6px }
-	#hint span { display: none }
+	form { padding-block: 6px 10px }
 }
-@media (max-width: 740px) and (max-height: 720px) {
-	header { height: 44px }
-	.mission { padding: 8px 0 }
-	.label { display: none }
-	aside { padding: 6px 0 }
-	aside .heading { display: none }
-	.board { padding-top: 6px }
-	.member .face { font-size: 11px }
-	#hint { font-size: 12px }
-	#proposal { max-height: 24% }
+@media (max-width: 560px) {
+	.board .heading { justify-content: space-between; padding-block: 7px }
+	.search { order: 1; flex-basis: 100%; max-width: none; height: 30px }
+	#count { margin-right: auto }
+	select, #recent { padding-inline: 6px }
+}
+@media (max-width: 370px) {
+	#count { display: none }
+}
+@media (max-height: 520px) {
+	header, #hint { display: none }
+	body { padding-block: 0 }
+	.mission { padding-block: 6px }
+	#goal { max-height: 1.6em }
+	.board .heading, form { padding-block: 4px }
+}
+.reading { padding: 0; display: block; max-width: none }
+.reading header, .reading aside, .reading form, .reading #proposal, .reading .heading > :not(.controls), .reading .expand,
+body:not(.reading) .shrink { display: none }
+.reading main { display: block; height: 100% }
+.reading .board { height: 100%; border: 0; border-radius: 0 }
+.reading .heading { position: fixed; bottom: 12px; right: 8px; z-index: 1; border: 0; padding: 0 }
+.reading .controls { background: var(--surface); border: 1px solid var(--line); padding: 3px; gap: 2px; border-radius: 12px; box-shadow: var(--shadow) }
+.reading select, .reading #recent { border: 0 }
+.reading #clear { color: var(--accent); font-size: 12px; padding-inline: 6px }
+body:not(.reading) #clear { display: none }
+.reading #log { padding: 10px max(var(--pad), (100vw - 850px) / 2) 30px }
+.reading #latest { bottom: 68px }
+.reading.quiet :is(.heading, #latest):not(:has(:focus-visible)):not(:focus-visible) { opacity: 0; pointer-events: none }
+@media (prefers-reduced-motion: no-preference) {
+	.reading :is(.heading, #latest) { transition: opacity .18s }
 }
 </style>
 </head>
 <body>
 <header class="row">
-	<div class="row"><span class="brand">pi</span>团队观测台</div>
+	<div class="row"><span class="brand">pi</span><h1>团队观测台</h1></div>
 	<span id="status" role="status">连接中</span>
 </header>
-<section class="mission row">
-	<div><div class="label">团队目标</div><h1 id="goal">正在同步…</h1></div>
-	<svg viewBox="0 0 170 84" fill="none" aria-hidden="true">
-		<g stroke="currentColor" stroke-width=".8" transform="rotate(-18 85 42)">
-			<ellipse cx="85" cy="42" rx="84" ry="22"/>
-			<ellipse cx="85" cy="42" rx="58" ry="35" stroke-dasharray="2 4"/>
-			<circle cx="85" cy="42" r="32"/>
-			<circle cx="27" cy="42" r="4" fill="currentColor"/>
-			<circle cx="143" cy="58" r="6" fill="var(--accent)" stroke="none"/>
-		</g>
-		<circle cx="85" cy="42" r="11" fill="currentColor"/>
-	</svg>
-</section>
 <main>
 	<aside aria-label="团队成员">
-		<div class="row heading"><h2>成员</h2><span class="count" id="size"></span></div>
-		<div id="roster">
-			<div id="members"></div>
-			<details id="archive" hidden><summary id="archived"></summary><div id="departed"></div></details>
-		</div>
+		<section class="mission">
+			<div class="label">团队目标</div>
+			<svg viewBox="0 0 170 84" fill="none" aria-hidden="true">
+				<g stroke="currentColor" stroke-width=".8" transform="rotate(-18 85 42)">
+					<ellipse cx="85" cy="42" rx="84" ry="22"/>
+					<ellipse cx="85" cy="42" rx="58" ry="35" stroke-dasharray="2 4"/>
+					<circle cx="85" cy="42" r="32"/>
+					<circle cx="27" cy="42" r="4" fill="currentColor"/>
+					<circle cx="143" cy="58" r="6" fill="#ffbe85" stroke="none"/>
+				</g>
+				<circle cx="85" cy="42" r="11" fill="currentColor"/>
+			</svg>
+			<div id="goal" class="md">正在同步…</div>
+		</section>
+		<section class="panel">
+			<div class="row heading"><h2>团队成员</h2><span class="count" id="size"></span></div>
+			<div id="roster">
+				<div id="members"></div>
+				<details id="archive" hidden><summary id="archived"></summary><div id="departed"></div></details>
+			</div>
+		</section>
 	</aside>
 	<section class="board">
 		<div class="row heading">
@@ -217,8 +313,23 @@ dd { margin: 0; font-size: 14px }
 				</svg>
 				<input id="search" type="search" aria-label="搜索白板" placeholder="搜索白板">
 			</label>
+			<div class="row controls">
+				<button id="clear" hidden>清除搜索</button>
+				<select id="author" aria-label="按发帖人筛选">
+					<option value="">全部成员</option>
+					<option value="Human">Human</option>
+					<option value="System">System</option>
+				</select>
+				<button id="recent" aria-pressed="false" title="只显示最新一条匹配的消息">最新一条</button>
+				<button id="focus" class="icon" aria-label="专注模式" aria-pressed="false" title="专注模式">
+					<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+						<path class="expand" d="M7 3H3v4m10-4h4v4M3 13v4h4m6 0h4v-4"/>
+						<path class="shrink" d="M3 7h4V3m6 0v4h4M3 13h4v4m6 0v-4h4"/>
+					</svg>
+				</button>
+			</div>
 		</div>
-		<section id="proposal" hidden><strong id="vote"></strong><p id="question"></p><small id="voters"></small></section>
+		<section id="proposal" hidden><strong id="vote"></strong><div id="question" class="md"></div><small id="voters"></small></section>
 		<div id="feed">
 			<div id="log" role="log" tabindex="0" aria-label="白板记录"><p id="empty" hidden></p></div>
 			<button id="latest" hidden>回到最新 ↓</button>
@@ -237,11 +348,15 @@ dd { margin: 0; font-size: 14px }
 	<div class="row">
 		<span class="face" aria-hidden="true"></span>
 		<div><h2 id="name"></h2><span class="state" id="state"></span></div>
-		<button id="close" aria-label="关闭">×</button>
+		<button id="close" class="icon" aria-label="关闭">×</button>
 	</div>
 	<dl id="facts"></dl>
-	<button id="mention" class="send"></button>
+	<div class="row">
+		<button id="mention" class="send"></button>
+		<button id="only">只看该成员</button>
+	</div>
 </dialog>
+${scripts}
 <script>
 const $ = id => document.getElementById(id);
 const states = { running: '工作中', idle: '空闲', sleeping: '休眠', killed: '已退出' };
@@ -249,13 +364,133 @@ const statuses = { active: '协作中', completed: '已完成', extinct: '无在
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const roster = new Map();
 const log = $('log'), detail = $('detail'), text = $('text');
+const authorFilter = $('author');
 let lastSeq = 0, matches = 0, query = '', sending = false;
+let single = false, lastMatch, currentGoal, currentQuestion;
 
 function element(tag, className, content) {
 	const node = document.createElement(tag);
 	node.className = className;
 	if (content !== undefined) node.textContent = content;
 	return node;
+}
+
+// Keep board content out of HTML sinks: only the Markdown structure creates elements.
+marked.use({
+	breaks: true,
+	tokenizer: {
+		html() { return undefined; },
+		tag() { return undefined; },
+		emStrong: markedCjkFriendly().tokenizer.emStrong
+	}
+});
+
+function codeBlock(token) {
+	const block = element('div', 'code-block');
+	const language = token.lang?.split(/\s+/)[0] || 'text';
+	const bar = element('div', 'row');
+	const copy = element('button', '', '复制');
+	copy.onclick = async () => {
+		try {
+			await navigator.clipboard.writeText(token.text);
+			copy.textContent = '已复制';
+		} catch {
+			copy.textContent = '复制失败';
+		}
+		setTimeout(() => { copy.textContent = '复制'; }, 1600);
+	};
+	bar.append(element('span', '', language), copy);
+	const pre = element('pre', '');
+	const code = element('code', '', token.text);
+	pre.append(code);
+	if (hljs.getLanguage(language)) {
+		code.className = 'language-' + language;
+		hljs.highlightElement(code);
+	}
+	block.append(bar, pre);
+	return block;
+}
+
+function renderTokens(parent, tokens) {
+	for (const token of tokens) {
+		let node;
+		switch (token.type) {
+			case 'space': case 'def': continue;
+			case 'text':
+				if (token.tokens) {
+					renderTokens(parent, token.tokens);
+					continue;
+				}
+				for (const [index, part] of token.text.split(/(@[A-Za-z][A-Za-z0-9_-]*)/g).entries()) {
+					parent.append(index % 2 ? element('mark', '', part) : part);
+				}
+				continue;
+			case 'escape': case 'html': case 'image':
+				parent.append(token.text);
+				continue;
+			case 'link': {
+				const url = URL.parse(token.href);
+				if (!url || !['https:', 'http:'].includes(url.protocol)) {
+					renderTokens(parent, token.tokens);
+					continue;
+				}
+				node = element('a', '');
+				node.href = url.href;
+				node.target = '_blank';
+				node.rel = 'noopener noreferrer';
+				break;
+			}
+			case 'code':
+				parent.append(codeBlock(token));
+				continue;
+			case 'codespan':
+				parent.append(element('code', '', token.text));
+				continue;
+			case 'list':
+				node = element(token.ordered ? 'ol' : 'ul', '');
+				if (token.ordered) node.start = token.start;
+				renderTokens(node, token.items);
+				parent.append(node);
+				continue;
+			case 'checkbox':
+				node = element('input', '');
+				node.type = 'checkbox';
+				node.disabled = true;
+				node.checked = token.checked;
+				break;
+			case 'table':
+				node = element('table', '');
+				for (const cells of [token.header, ...token.rows]) {
+					const row = node.insertRow();
+					for (const cell of cells) {
+						const item = element(cell.header ? 'th' : 'td', '');
+						item.style.textAlign = cell.align || 'left';
+						renderTokens(item, cell.tokens);
+						row.append(item);
+					}
+				}
+				break;
+			case 'heading': node = element('h' + token.depth, ''); break;
+			case 'paragraph': node = element('p', ''); break;
+			case 'list_item': node = element('li', ''); break;
+			case 'blockquote': case 'br': case 'hr': case 'em': case 'strong': case 'del':
+				node = element(token.type, '');
+				break;
+			default: parent.append(token.raw); continue;
+		}
+		if (token.tokens) renderTokens(node, token.tokens);
+		parent.append(node);
+	}
+}
+
+function markdown(node, source) {
+	try {
+		node.replaceChildren();
+		renderTokens(node, marked.lexer(source));
+	} catch {
+		// One malformed post must not block the rest of the feed.
+		node.textContent = source;
+	}
 }
 
 function face(look) {
@@ -288,6 +523,11 @@ function showMember(name) {
 }
 
 $('close').onclick = () => detail.close();
+$('only').onclick = () => {
+	authorFilter.value = $('name').textContent;
+	detail.close();
+	filterEntries();
+};
 $('mention').onclick = () => {
 	detail.close();
 	text.setRangeText($('mention').textContent + ' ', text.selectionStart, text.selectionEnd, 'end');
@@ -306,6 +546,7 @@ function updateRoster(members) {
 			button.append(face(look), label, element('span', 'state'));
 			button.onclick = () => showMember(name);
 			roster.set(name, { look, button });
+			authorFilter.add(new Option(name, name));
 		}
 		const item = roster.get(name);
 		const { button } = item;
@@ -336,22 +577,41 @@ function appendEntry({ seq, author, text, time }) {
 	timestamp.dateTime = date.toISOString();
 	timestamp.title = date.toLocaleString('zh-CN');
 	heading.append(element('strong', '', author), timestamp, element('span', 'count', '#' + seq));
-	const message = element('p', '');
-	for (const [index, part] of text.split(/(@[A-Za-z][A-Za-z0-9_-]*)/g).entries()) {
-		message.append(index % 2 ? element('mark', '', part) : part);
-	}
+	const message = element('div', 'md');
+	markdown(message, text);
 	body.append(heading, message);
 	row.append(icon, body);
-	row.hidden = query.length > 0 && !row.textContent.toLowerCase().includes(query);
-	if (!row.hidden) matches++;
+	row.dataset.author = author;
+	row.dataset.search = (heading.textContent + ' ' + text).toLowerCase();
+	applyFilter(row);
 	log.append(row);
 	lastSeq = seq;
+}
+
+function applyFilter(row) {
+	row.hidden = (authorFilter.value !== '' && row.dataset.author !== authorFilter.value)
+		|| (query !== '' && !row.dataset.search.includes(query));
+	if (row.hidden) return;
+	if (single && lastMatch) lastMatch.hidden = true;
+	else matches++;
+	lastMatch = row;
+}
+
+function filterEntries() {
+	query = $('search').value.trim().toLowerCase();
+	$('clear').hidden = !query;
+	matches = 0;
+	lastMatch = undefined;
+	for (const row of log.querySelectorAll('article')) applyFilter(row);
+	updateCount();
+	if (single) log.scrollTop = 0;
+	else toBottom();
 }
 
 function updateCount() {
 	$('count').textContent = matches;
 	$('empty').hidden = matches > 0;
-	$('empty').textContent = query ? '没有匹配的记录' : '白板上还没有消息';
+	$('empty').textContent = query || authorFilter.value ? '没有匹配的记录' : '白板上还没有消息';
 }
 
 function atBottom() {
@@ -364,20 +624,50 @@ function toBottom() {
 }
 
 new ResizeObserver(() => {
-	if ($('latest').hidden || atBottom()) toBottom();
+	if (!single && ($('latest').hidden || atBottom())) toBottom();
 }).observe(log);
-log.onscroll = () => { $('latest').hidden = atBottom(); };
+log.onscroll = () => { $('latest').hidden = single || atBottom(); };
 $('latest').onclick = toBottom;
-$('search').oninput = () => {
-	query = $('search').value.trim().toLowerCase();
-	matches = 0;
-	for (const row of log.querySelectorAll('article')) {
-		row.hidden = !row.textContent.toLowerCase().includes(query);
-		if (!row.hidden) matches++;
-	}
-	updateCount();
-	toBottom();
+$('search').oninput = filterEntries;
+authorFilter.onchange = filterEntries;
+function clearSearch() {
+	$('search').value = '';
+	filterEntries();
+}
+$('clear').onclick = clearSearch;
+$('recent').onclick = () => {
+	single = !single;
+	$('recent').setAttribute('aria-pressed', single);
+	$('latest').hidden = true;
+	filterEntries();
 };
+
+let hideTimer;
+function revealControls() {
+	if (!document.body.classList.contains('reading')) return;
+	document.body.classList.remove('quiet');
+	clearTimeout(hideTimer);
+	hideTimer = setTimeout(() => document.body.classList.add('quiet'), 2400);
+}
+document.addEventListener('pointermove', revealControls);
+document.addEventListener('pointerdown', revealControls);
+
+function toggleFocus() {
+	const follow = !single && atBottom();
+	const anchor = follow ? null : [...log.querySelectorAll('article:not([hidden])')].find(row => row.offsetTop + row.offsetHeight > log.scrollTop);
+	const offset = anchor && anchor.offsetTop - log.scrollTop;
+	const reading = document.body.classList.toggle('reading');
+	revealControls();
+	$('focus').setAttribute('aria-pressed', reading);
+	$('focus').title = reading ? '退出专注模式 (Esc)' : '专注模式';
+	if (follow) toBottom();
+	else if (anchor) log.scrollTop = anchor.offsetTop - offset;
+	log.focus({ preventScroll: true });
+}
+$('focus').onclick = toggleFocus;
+document.addEventListener('keydown', event => {
+	if (event.key === 'Escape' && document.body.classList.contains('reading')) toggleFocus();
+});
 
 function updateSend() {
 	$('send').disabled = text.disabled || sending || !text.value.trim();
@@ -389,7 +679,7 @@ function setStatus(status) {
 	$('status').textContent = statuses[status];
 	text.disabled = status !== 'active';
 	$('hint').hidden = text.disabled;
-	text.placeholder = text.disabled ? statuses[status] : '写消息，@ 提及成员';
+	text.placeholder = text.disabled ? statuses[status] : '写消息，支持 Markdown 和 @ 提及';
 	updateSend();
 }
 
@@ -401,18 +691,27 @@ async function poll() {
 		const { goal, status, members, proposal, entries, latest } = await response.json();
 		const follow = atBottom();
 		setStatus(status);
-		if ($('goal').textContent !== goal) $('goal').textContent = goal;
+		if (currentGoal !== goal) {
+			markdown($('goal'), goal);
+			currentGoal = goal;
+		}
 		updateRoster(members);
 		$('proposal').hidden = !proposal;
 		if (proposal) {
 			const kind = proposal.kind === 'complete' ? '完成确认' : '决策提案';
 			$('vote').textContent = kind + ' #' + proposal.id + ' · 第 ' + proposal.round + ' 轮 · ' + proposal.voted.length + '/' + proposal.total + ' 已投票';
-			if ($('question').textContent !== proposal.text) $('question').textContent = proposal.text;
+			if (currentQuestion !== proposal.text) {
+				markdown($('question'), proposal.text);
+				currentQuestion = proposal.text;
+			}
 			$('voters').textContent = proposal.voted.join('、');
 		}
+		const previous = lastMatch;
 		for (const entry of entries) appendEntry(entry);
 		updateCount();
-		if (follow) toBottom();
+		if (single) {
+			if (previous !== lastMatch) log.scrollTop = 0;
+		} else if (follow) toBottom();
 		more = entries.length && lastSeq < latest;
 	} catch {
 		setStatus('offline');
@@ -442,8 +741,7 @@ $('form').onsubmit = async event => {
 		});
 		if (!response.ok) throw new Error('HTTP ' + response.status + ' ' + response.statusText);
 		text.value = '';
-		$('search').value = '';
-		$('search').oninput();
+		clearSearch();
 	} catch (error) {
 		$('error').textContent = '发送失败：' + error.message;
 		$('error').hidden = false;
@@ -458,3 +756,4 @@ poll();
 </script>
 </body>
 </html>`;
+}
