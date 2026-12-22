@@ -14,6 +14,7 @@ export function memberFactory(ctx: ExtensionCommandContext, enabled: string[]) {
 	const { cwd, model, modelRegistry, sessionManager } = ctx;
 	if (!model) throw new Error("Select a model before starting Team.");
 	const thinkingLevel = ctx.thinkingLevel ?? "off";
+	const acp = model.api === "antigravity-acp";
 	const options = ctx.getSystemPromptOptions();
 	const codingTools = [...allToolNames].filter((name) => enabled.includes(name));
 	const sessions = sessionManager.getSessionFile()
@@ -23,10 +24,7 @@ export function memberFactory(ctx: ExtensionCommandContext, enabled: string[]) {
 		const history = sessions ? SessionManager.create(cwd, sessions) : SessionManager.inMemory(cwd);
 		history.appendModelChange(model.provider, model.id);
 		history.appendThinkingLevelChange(thinkingLevel);
-		const tools = [
-			...codingTools.map((tool) => createTool(tool, cwd)),
-			wrapToolDefinition(teamTool(name, () => team)),
-		];
+		const tools = [...codingTools.map((tool) => createTool(tool, cwd)), wrapToolDefinition(teamTool({ name, team }))];
 		const systemPrompt = buildSystemPrompt({
 			...options,
 			selectedTools: tools.map((tool) => tool.name),
@@ -53,7 +51,14 @@ export function memberFactory(ctx: ExtensionCommandContext, enabled: string[]) {
 		});
 		async function run(text: string): Promise<void> {
 			try {
-				await agent.prompt(text);
+				// ACP resumes a pending MCP call with only its result. A board notification in that
+				// same request would be counted as delivered but never reach the model.
+				if (acp && agent.state.messages.at(-1)?.role === "toolResult") {
+					agent.followUp({ role: "user", content: text, timestamp: Date.now() });
+					await agent.continue();
+				} else {
+					await agent.prompt(text);
+				}
 				if (agent.state.errorMessage) throw new Error("Model request failed");
 				if (!stopped) team.settled(name);
 			} catch {
@@ -64,8 +69,10 @@ export function memberFactory(ctx: ExtensionCommandContext, enabled: string[]) {
 		}
 		return {
 			deliver(text: string) {
-				if (agent.state.isStreaming) agent.steer({ role: "user", content: text, timestamp: Date.now() });
-				else void run(text);
+				if (!agent.state.isStreaming) return void run(text);
+				const message = { role: "user" as const, content: text, timestamp: Date.now() };
+				if (acp) agent.followUp(message);
+				else agent.steer(message);
 			},
 			stop() {
 				stopped = true;

@@ -4,21 +4,13 @@ import { Consensus } from "../src/core/team/consensus.ts";
 const roster = ["Atlas", "Nova", "Echo"];
 
 describe("Living Majority", () => {
-	it("requires an explicit vote even from a sole proposer", () => {
+	it("cannot self-certify completion after all peers leave", () => {
 		const consensus = new Consensus();
-		const opened = consensus.propose(1, "Atlas", "complete", "  All checks passed.  ", ["Atlas"]);
-		expect(opened).toMatchObject({ kind: "pending", complete: false });
-		expect(opened.text).toContain("All checks passed.");
-		expect(consensus.proposal).toEqual({
-			id: 1,
-			kind: "complete",
-			text: "All checks passed.",
-			round: 1,
-			voted: [],
-			total: 1,
-		});
-		expect(consensus.vote(1, 1, "Atlas", true, "Verified")).toMatchObject({ kind: "approved", complete: true });
+		expect(() => consensus.propose(1, "Atlas", "complete", "Ready", ["Atlas"])).toThrow(/independent peer/);
 		expect(consensus.proposal).toBeUndefined();
+		consensus.propose(2, "Atlas", "complete", "Ready", ["Atlas", "Nova"]);
+		expect(consensus.vote(2, 1, "Atlas", true, "Verified").complete).toBe(false);
+		expect(consensus.expire().complete).toBe(false);
 	});
 
 	it("reveals participation only, even when enough votes for approval have arrived", () => {

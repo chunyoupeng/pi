@@ -38,6 +38,9 @@ export class Consensus {
 			throw new Error("Voters must have unique, nonempty names.");
 		}
 		if (!electorate.has(author)) throw new Error("Only a voter can propose.");
+		if (kind === "complete" && electorate.size < 2) {
+			throw new Error("Completion requires an independent peer. Invite one with spawn before proposing.");
+		}
 
 		this.lastId = id;
 		this.active = { id, kind, text, round: 1, voters: electorate, ballots: new Map() };

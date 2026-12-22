@@ -22,7 +22,7 @@ const names = [
 	"Reed",
 	"Lyra",
 ];
-export const firstMember = names[0];
+const founders = names.slice(0, 3);
 export const messageLimit = 4000;
 
 export interface Member {
@@ -74,8 +74,10 @@ export class Team {
 	}
 
 	start(): void {
-		this.add(firstMember);
-		this.broadcast(this.append("Human", "goal", this.goal));
+		for (const name of founders) this.add(name);
+		const goal = this.append("Human", "goal", this.goal);
+		this.append("System", "lifecycle", `${founders.map((name) => `@${name}`).join(", ")} joined.`);
+		this.broadcast(goal);
 	}
 
 	get active(): boolean {
@@ -98,6 +100,7 @@ export class Team {
 	}
 
 	private add(name: string, parent?: string): void {
+		this.host.create(name);
 		this.members.set(name, { name, parent, children: 0, state: "running", offset: 0 });
 	}
 
@@ -177,10 +180,9 @@ export class Team {
 			throw new Error("Spawn limit: 3 per member, 8 living, 20 total.");
 		}
 		const child = names[this.members.size];
-		this.host.create(child);
+		this.add(child, name);
 		this.cancelBallot("Membership changed.");
 		parent.children++;
-		this.add(child, name);
 		this.nudged = false;
 		const entry = this.append(
 			"System",

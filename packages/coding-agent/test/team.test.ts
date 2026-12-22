@@ -16,7 +16,8 @@ afterEach(() => {
 describe("Team board", () => {
 	it("keeps independent contiguous offsets across mentions, searches and historical reads", () => {
 		const { team, host } = setup();
-		team.spawn("Atlas");
+		expect(host.create.mock.calls).toEqual([["Atlas"], ["Nova"], ["Echo"]]);
+		expect(host.deliver.mock.calls.map(([name]) => name)).toEqual(["Atlas", "Nova", "Echo"]);
 		expect(team.read("Nova").offset).toBe(2);
 		team.settled("Nova");
 		host.deliver.mockClear();
@@ -36,7 +37,7 @@ describe("Team board", () => {
 	it("wakes sleepers on time or human broadcast and issues only one all-idle check per burst", () => {
 		vi.useFakeTimers();
 		const { team, host } = setup();
-		team.spawn("Atlas");
+		team.settled("Echo");
 		team.sleep("Nova", 5);
 		team.settled("Nova");
 		team.settled("Atlas");
@@ -46,24 +47,26 @@ describe("Team board", () => {
 		team.settled("Nova");
 		team.settled("Atlas");
 		team.settled("Nova");
+		team.settled("Echo");
 		expect(team.snapshot(0).entries.filter((e) => e.kind === "system")).toHaveLength(1);
 		team.sleep("Nova", 10);
 		host.deliver.mockClear();
 		team.human("@Atlas new requirement");
 		vi.advanceTimersByTime(11000);
-		expect(host.deliver.mock.calls.map(([name]) => name)).toEqual(["Atlas", "Nova"]);
+		expect(host.deliver.mock.calls.map(([name]) => name)).toEqual(["Atlas", "Nova", "Echo"]);
 		team.shutdown();
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
-	it("caps descendants and allows the original Pi participant to leave first", () => {
+	it("caps descendants independently of founding peers and lets any founder leave", () => {
 		const { team, host } = setup();
 		for (let i = 0; i < 3; i++) team.spawn("Atlas");
 		team.retire("Echo");
 		expect(() => team.spawn("Atlas")).toThrow(/limit/);
 		team.retire("Atlas");
 		expect(() => team.post("Atlas", "ghost")).toThrow();
-		for (const name of ["Nova", "Luna"]) for (let i = 0; i < 3; i++) team.spawn(name);
+		for (let i = 0; i < 3; i++) team.spawn("Nova");
+		team.spawn("Luna");
 		expect(() => team.spawn("Sage")).toThrow(/limit/);
 		for (const member of team.snapshot(0).members) if (member.state !== "killed") team.retire(member.name);
 		expect(team.snapshot(0).status).toBe("extinct");
@@ -75,7 +78,6 @@ describe("Team ballot lifecycle", () => {
 	it("cancels stale ballots on joins, departures and human messages, even with a majority", () => {
 		vi.useFakeTimers();
 		const { team } = setup();
-		team.spawn("Atlas");
 		team.propose("Atlas", "complete", "Done?");
 		team.vote("Nova", 3, 1, true, "Checked");
 		team.spawn("Nova");
@@ -94,22 +96,20 @@ describe("Team ballot lifecycle", () => {
 	it("wakes everyone for a decision and ends only after a completion majority", () => {
 		vi.useFakeTimers();
 		const { team, host } = setup();
-		team.spawn("Atlas");
-		team.spawn("Atlas");
 		team.sleep("Echo", 1000);
 		host.deliver.mockClear();
 		team.propose("Nova", "decision", "Break API?");
 		expect(host.deliver).toHaveBeenCalledTimes(3);
-		team.vote("Atlas", 4, 1, true, "Good");
-		team.vote("Nova", 4, 1, true, "Good");
+		team.vote("Atlas", 3, 1, true, "Good");
+		team.vote("Nova", 3, 1, true, "Good");
 		vi.advanceTimersByTime(120000);
 		expect(team.snapshot(0).proposal).toBeUndefined();
 		expect(team.active).toBe(true);
 		team.propose("Echo", "complete", "Ready");
 		for (const round of [1, 2]) {
-			team.vote("Nova", 8, round, true, "Verified");
-			team.vote("Echo", 8, round, true, "Verified");
-			team.vote("Atlas", 8, round, false, "Concern");
+			team.vote("Nova", 7, round, true, "Verified");
+			team.vote("Echo", 7, round, true, "Verified");
+			team.vote("Atlas", 7, round, false, "Concern");
 		}
 		expect(team.snapshot(0).status).toBe("completed");
 		expect(host.stop).toHaveBeenCalledTimes(3);
@@ -133,7 +133,7 @@ it("only accepts human posts via the private loopback page and same-origin JSON"
 		expect((await post("https://example.org", "fail")).status).toBe(403);
 		expect((await post(origin, "  ")).status).toBe(400);
 		expect((await post(origin, "Hello")).status).toBe(204);
-		expect(await (await fetch(`${server.url}state?after=1`)).json()).toMatchObject({
+		expect(await (await fetch(`${server.url}state?after=2`)).json()).toMatchObject({
 			entries: [{ author: "Human", text: "Hello" }],
 		});
 		team.shutdown();

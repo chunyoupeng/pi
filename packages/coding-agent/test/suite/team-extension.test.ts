@@ -1,6 +1,16 @@
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	type FauxResponseStep,
+	fauxAssistantMessage,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	registerFauxProvider,
+} from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emitSessionShutdownEvent } from "../../src/core/extensions/runner.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
 import { builtInExtensions } from "../../src/extensions/index.ts";
 import teamExtension from "../../src/extensions/team/index.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness } from "./harness.ts";
@@ -8,9 +18,9 @@ import { createHarness, createTestUiContext, getMessageText, type Harness } from
 let harness: Harness;
 let url: string;
 
-async function setup() {
+async function setup(sessionManager?: SessionManager) {
 	url = "";
-	harness = await createHarness({ extensionFactories: [teamExtension] });
+	harness = await createHarness({ sessionManager, extensionFactories: [teamExtension] });
 	await harness.session.bindExtensions({
 		uiContext: createTestUiContext({
 			notify(text) {
@@ -27,100 +37,155 @@ afterEach(async () => {
 });
 
 async function state(): Promise<unknown> {
-	return (await fetch(`${url}state`)).json();
+	return (await fetch(`${url}state?after=0`)).json();
 }
 
 function call(action: string, params: Record<string, string | boolean | number> = {}) {
 	return fauxAssistantMessage(fauxToolCall("team", { action, ...params }), { stopReason: "toolUse" });
 }
 
+const sleeping = ["Atlas", "Nova", "Echo"].map((name) => ({ name, state: "sleeping" }));
+
 describe("built-in Team", () => {
-	it("uses the current session, broadcasts terminal input once, and restores normal tools after completion", async () => {
-		const { session, setResponses } = await setup();
+	it("starts three independent peers and shows only their public posts without a host turn", async () => {
+		const { session, sessionManager, setResponses, eventsOfType } = await setup();
 		expect(builtInExtensions).toContainEqual({
 			name: "team",
 			factory: teamExtension,
 			builtin: true,
 			replaceable: true,
 		});
+		setResponses([fauxAssistantMessage("Private host context")]);
+		await session.prompt("Private prompt");
+		const previous = session.messages.slice();
 		const tools = session.getActiveToolNames();
-		expect(tools).not.toContain("team");
-		setResponses([
-			call("sleep", { seconds: 300 }),
-			call("propose", { kind: "complete", text: "Tests passed" }),
-			call("vote", { id: 3, round: 1, approve: true, text: "Checked" }),
-		]);
-		await session.prompt("/team Check this workspace");
+		const sessions = new Set<string>();
+		const prompts: string[] = [];
+		const route: FauxResponseStep = (context, options) => {
+			const name = /You are @(\w+),/.exec(getCurrentSystemPrompt(context.messages))?.[1];
+			if (options?.sessionId) sessions.add(options.sessionId);
+			if (context.messages.at(-1)?.role === "toolResult") return call("sleep", { seconds: 300 });
+			prompts.push(context.messages.map(getMessageText).join("\n"));
+			return fauxAssistantMessage(
+				[
+					{ type: "thinking", thinking: "Private reasoning" },
+					{ type: "text", text: `Private notes from ${name}` },
+					fauxToolCall("team", { action: "post", text: `${name} ready` }),
+				],
+				{ stopReason: "toolUse" },
+			);
+		};
+		setResponses(Array.from({ length: 6 }, () => route));
+		await session.prompt("/team Shared goal");
 		expect(url).toMatch(/^http:\/\/127\.0\.0\.1:/);
-		await vi.waitFor(async () =>
-			expect(await state()).toMatchObject({ members: [{ name: "Atlas", state: "sleeping" }] }),
-		);
-		expect(session.getActiveToolNames()).toContain("team");
-		await session.prompt("Confirm the results");
-		await vi.waitFor(async () =>
-			expect(await state()).toMatchObject({ status: "completed", members: [{ name: "Atlas", state: "killed" }] }),
-		);
-		await session.waitForIdle();
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping }));
+		expect(sessions.size).toBe(3);
+		expect(sessions.has(sessionManager.getSessionId())).toBe(false);
+		expect(prompts).toHaveLength(3);
+		for (const prompt of prompts) {
+			expect(prompt).toContain("Shared goal");
+			expect(prompt).not.toContain("Private");
+		}
+		expect(session.messages).toEqual(previous);
 		expect(session.getActiveToolNames()).toEqual(tools);
-		expect((await (await fetch(`${url}state?after=1`)).text()).match(/Confirm the results/g)).toHaveLength(1);
-		expect(
-			session.sessionManager
-				.getEntries()
-				.some((entry) => entry.type === "custom" && entry.customType === "team-board"),
-		).toBe(true);
+		expect(eventsOfType("agent_start")).toHaveLength(1);
+		const board = sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === "team-board");
+		expect(board).toHaveLength(5);
+		expect(JSON.stringify(board)).not.toContain("Private");
+		for (const { name } of sleeping) {
+			expect(board).toContainEqual(
+				expect.objectContaining({ data: expect.objectContaining({ author: name, text: `${name} ready` }) }),
+			);
+		}
+		expect(session.extensionRunner.getEntryRenderer("team-board")).toBeDefined();
 	});
 
-	it("does not resurrect the temporary Team tool when resuming a session", async () => {
-		const { session, setResponses, sessionManager } = await setup();
-		setResponses([call("sleep", { seconds: 300 })]);
-		await session.prompt("/team Wait");
-		await session.waitForIdle();
-		await emitSessionShutdownEvent(session.extensionRunner, { type: "session_shutdown", reason: "quit" });
-		const resumed = await createHarness({ sessionManager, extensionFactories: [teamExtension] });
+	it("broadcasts terminal and dashboard input once, then stops and restores ordinary chat", async () => {
+		const { session, setResponses, eventsOfType } = await setup();
+		const received: string[] = [];
+		const route: FauxResponseStep = (context) => {
+			received.push(getMessageText(context.messages.at(-1)));
+			return call("sleep", { seconds: 300 });
+		};
+		setResponses(Array.from({ length: 12 }, () => route));
+		await session.prompt("/team Shared goal");
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping }));
+		await session.prompt("@Nova confirm");
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping, latest: 3 }));
+		await session.prompt("/team Follow up");
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping, latest: 4 }));
+		const response = await fetch(`${url}message`, {
+			method: "POST",
+			headers: { origin: new URL(url).origin, "content-type": "application/json" },
+			body: JSON.stringify({ text: "Dashboard input" }),
+		});
+		expect(response.status).toBe(204);
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping, latest: 5 }));
+		for (const text of ["Shared goal", "@Nova confirm", "Follow up", "Dashboard input"]) {
+			expect(received.filter((message) => message.endsWith(text))).toHaveLength(3);
+		}
+		await session.prompt("/team stop");
+		expect(await state()).toMatchObject({ status: "terminated" });
+		expect(eventsOfType("agent_start")).toHaveLength(0);
+		setResponses([fauxAssistantMessage("Ordinary answer")]);
+		await session.prompt("Ordinary prompt");
+		expect(session.getLastAssistantText()).toBe("Ordinary answer");
+	});
+
+	it("delivers a wake after ACP has consumed the sleeping member's pending tool result", async () => {
+		const { session } = await setup();
+		const acp = registerFauxProvider({ api: "antigravity-acp" });
 		try {
-			expect(resumed.session.getActiveToolNames()).toContain("team");
-			await resumed.session.bindExtensions({});
-			expect(resumed.session.getActiveToolNames()).not.toContain("team");
+			session.agent.state.model = { ...session.agent.state.model, api: acp.api };
+			const wakes: string[] = [];
+			const route: FauxResponseStep = ({ messages }) => {
+				const last = messages.at(-1);
+				if (last?.role === "toolResult") return fauxAssistantMessage("Sleep acknowledged");
+				if (getMessageText(last).endsWith("Wake up")) {
+					wakes.push(getMessageText(messages.at(-2)));
+				}
+				return call("sleep", { seconds: 300 });
+			};
+			acp.setResponses(Array.from({ length: 9 }, () => route));
+			await session.prompt("/team Wait");
+			await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping }));
+			await session.prompt("Wake up");
+			await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping, latest: 3 }));
+			expect(wakes).toEqual(Array(3).fill("Sleep acknowledged"));
 		} finally {
-			resumed.cleanup();
+			acp.unregister();
 		}
 	});
 
-	it("starts an independent peer on the same goal, keeps it alive after Atlas retires, then closes with Pi", async () => {
-		const { session, setResponses } = await setup();
-		const peerPrompts: string[] = [];
-		let atlasCalls = 0;
-		const route = async (context: { messages: unknown[] }) => {
-			const text = context.messages.map(getMessageText).join("\n");
-			if (text.includes("@Nova joined via @Atlas")) {
-				peerPrompts.push(text);
-				if (peerPrompts.length === 1) return call("post", { text: "Independently verified" });
-				return call("sleep", { seconds: 300 });
+	it("persists a board-only session separately from private histories and does not restart on resume", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-team-"));
+		try {
+			const { session, sessionManager, setResponses } = await setup(SessionManager.create(dir, dir));
+			setResponses(sleeping.map(() => call("sleep", { seconds: 300 })));
+			await session.prompt("/team Wait");
+			await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping }));
+			expect(readdirSync(join(dir, "team", sessionManager.getSessionId()))).toHaveLength(3);
+			await emitSessionShutdownEvent(session.extensionRunner, { type: "session_shutdown", reason: "new" });
+			await expect(fetch(url)).rejects.toThrow();
+			const restored = SessionManager.open(sessionManager.getSessionFile()!);
+			expect(restored.getEntries()).toContainEqual(
+				expect.objectContaining({
+					customType: "team-board",
+					data: expect.objectContaining({ text: "Team terminated." }),
+				}),
+			);
+			const resumed = await createHarness({ sessionManager: restored, extensionFactories: [teamExtension] });
+			try {
+				await resumed.session.bindExtensions({});
+				expect(resumed.session.getActiveToolNames()).not.toContain("team");
+				expect(resumed.eventsOfType("agent_start")).toHaveLength(0);
+			} finally {
+				resumed.cleanup();
 			}
-			return ++atlasCalls === 1 ? call("spawn") : call("retire");
-		};
-		setResponses([fauxAssistantMessage("Private host context"), route, route, route, route, route]);
-		await session.prompt("Private prompt");
-		await session.prompt("/team Shared goal");
-		await vi.waitFor(async () =>
-			expect(await state()).toMatchObject({
-				status: "active",
-				members: [
-					{ name: "Atlas", state: "killed" },
-					{ name: "Nova", state: "sleeping" },
-				],
-			}),
-		);
-		expect(peerPrompts[0]).toContain("Shared goal");
-		expect(peerPrompts[0]).not.toContain("Private");
-		expect(await state()).toMatchObject({
-			entries: expect.arrayContaining([expect.objectContaining({ author: "Nova", text: "Independently verified" })]),
-		});
-		await session.prompt("@Nova please check again");
-		await vi.waitFor(() => expect(peerPrompts).toHaveLength(3));
-		expect(peerPrompts[2]).toContain("please check again");
-		expect(atlasCalls).toBe(2);
-		await emitSessionShutdownEvent(session.extensionRunner, { type: "session_shutdown", reason: "new" });
-		await expect(fetch(url)).rejects.toThrow();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
