@@ -1,5 +1,7 @@
 import { Box, Container, MouseRegion, Spacer, Text, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { formatToolDuration } from "../../../core/tools/render-utils.ts";
+import { formatSkillLabel } from "../../../core/tools/renderers/read.ts";
+import { nestedSkillReadName } from "../../../core/tools/skill-read.ts";
 import { renderCodemodeFileChanges } from "../../../extensions/codemode/renderer.ts";
 import type { CodemodeToolDetails } from "../../../extensions/codemode/tool.ts";
 import { type ThemeColor, theme } from "../theme/theme.ts";
@@ -242,6 +244,7 @@ export class CodemodeGroupComponent extends Container {
 	}
 
 	private formatSummaryDetails(results: ToolExecutionResult[]): string | undefined {
+		const parts: string[] = [];
 		const counts = new Map<string, number>();
 		let failedNestedCalls = 0;
 		let failedScripts = 0;
@@ -257,13 +260,14 @@ export class CodemodeGroupComponent extends Container {
 			const calls = (result.details as CodemodeToolDetails | undefined)?.calls;
 			if (!calls) continue;
 			for (const call of calls) {
-				counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
+				const skill = nestedSkillReadName(call);
+				if (skill) parts.push(formatSkillLabel(skill, theme));
+				else counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
 				if (call.status === "error") failedNestedCalls++;
 			}
 		}
 
 		const subtleColor = this.hovered ? "muted" : "dim";
-		const parts: string[] = [];
 		for (const [name, count] of counts.entries()) {
 			parts.push(`${theme.fg(toolNameColor(name), name)} ${theme.fg(subtleColor, `×${count}`)}`);
 		}

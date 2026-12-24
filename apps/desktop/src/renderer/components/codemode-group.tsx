@@ -1,6 +1,7 @@
 // Consecutive `codemode` runs: each script and its output while running or expanded, and once previews fold, one
 // `Codemode · 4 runs` summary with the nested tool counts and total time. Nested edit diffs stay visible.
 import type { CodemodeToolDetails } from "@earendil-works/pi-coding-agent";
+import { nestedSkillReadName } from "@earendil-works/pi-coding-agent/core/tools/skill-read.ts";
 import type { ReactNode } from "react";
 import { formatDuration } from "../model/text.ts";
 import type { CodemodeItem, ToolRun } from "../model/transcript.ts";
@@ -110,7 +111,7 @@ function CodemodeRun({
 						// biome-ignore lint/suspicious/noArrayIndexKey: calls are positional.
 						<span key={index} className={call.status === "error" ? "error" : undefined}>
 							{index > 0 ? " · " : ""}
-							{call.name}
+							{nestedLabel(call)}
 						</span>
 					))}
 				</div>
@@ -147,8 +148,14 @@ function CodemodeDiffs({ calls }: { calls: CodemodeToolDetails["calls"] }): Reac
 	);
 }
 
+function nestedLabel(call: CodemodeToolDetails["calls"][number]): string {
+	const skill = nestedSkillReadName(call);
+	return skill ? `[skill] ${skill}` : call.name;
+}
+
 /** `read ×2 · bash ×5 · 1 failed  (3.2s)` over every run's nested calls. */
 function summary(runs: ToolRun[]): string {
+	const parts: string[] = [];
 	const counts = new Map<string, number>();
 	let failedCalls = 0;
 	let failedScripts = 0;
@@ -161,11 +168,13 @@ function summary(runs: ToolRun[]): string {
 			timed = true;
 		}
 		for (const call of nestedCalls(run)) {
-			counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
+			const label = nestedLabel(call);
+			if (label !== call.name) parts.push(label);
+			else counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
 			if (call.status === "error") failedCalls++;
 		}
 	}
-	const parts = [...counts].map(([name, count]) => `${name} ×${count}`);
+	for (const [name, count] of counts) parts.push(`${name} ×${count}`);
 	const failed = failedCalls > 0 ? failedCalls : failedScripts;
 	if (failed > 0) parts.push(`${failed} failed`);
 	const duration = timed ? `(${totalMs < 1000 ? `${Math.round(totalMs)}ms` : formatDuration(totalMs)})` : "";

@@ -317,7 +317,7 @@ body:not(.reading) #clear { display: none }
 				<button id="clear" hidden>清除搜索</button>
 				<select id="author" aria-label="按发帖人筛选">
 					<option value="">全部成员</option>
-					<option value="Human">Human</option>
+					<option value="彭总">彭总</option>
 					<option value="System">System</option>
 				</select>
 				<button id="recent" aria-pressed="false" title="只显示最新一条匹配的消息">最新一条</button>
@@ -360,13 +360,21 @@ ${scripts}
 <script>
 const $ = id => document.getElementById(id);
 const states = { running: '工作中', idle: '空闲', sleeping: '休眠', killed: '已退出' };
-const statuses = { active: '协作中', completed: '已完成', extinct: '无在场成员', terminated: '已终止', offline: '连接中断，正在重试' };
+const statuses = { active: '协作中', completed: '本轮已完成 · 可继续', waiting: '等待彭总指示', terminated: '已终止', offline: '连接中断，正在重试' };
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const roster = new Map();
 const log = $('log'), detail = $('detail'), text = $('text');
 const authorFilter = $('author');
 let lastSeq = 0, matches = 0, query = '', sending = false;
 let single = false, lastMatch, currentGoal, currentQuestion;
+let mentionRegex = buildMentionRegex();
+
+function buildMentionRegex() {
+	const known = [...roster.keys(), '彭总', 'everyone', '全员', '所有人']
+		.sort((a, b) => b.length - a.length)
+		.map(name => name.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&'));
+	return new RegExp('(@(?:' + known.join('|') + '|[A-Za-z][A-Za-z0-9_-]*))', 'g');
+}
 
 function element(tag, className, content) {
 	const node = document.createElement(tag);
@@ -421,7 +429,7 @@ function renderTokens(parent, tokens) {
 					renderTokens(parent, token.tokens);
 					continue;
 				}
-				for (const [index, part] of token.text.split(/(@[A-Za-z][A-Za-z0-9_-]*)/g).entries()) {
+				for (const [index, part] of token.text.split(mentionRegex).entries()) {
 					parent.append(index % 2 ? element('mark', '', part) : part);
 				}
 				continue;
@@ -536,9 +544,11 @@ $('mention').onclick = () => {
 };
 
 function updateRoster(members) {
+	let changed = false;
 	for (const member of members) {
 		const { name, state, activity } = member;
 		if (!roster.has(name)) {
+			changed = true;
 			const look = roster.size % 6;
 			const button = element('button', 'row member');
 			const label = element('span', '');
@@ -563,11 +573,12 @@ function updateRoster(members) {
 	const archived = $('departed').childElementCount;
 	$('archive').hidden = !archived;
 	$('archived').textContent = '已退出 · ' + archived;
+	if (changed) mentionRegex = buildMentionRegex();
 	if (detail.open) showMember($('name').textContent);
 }
 
 function appendEntry({ seq, author, text, time }) {
-	const row = element('article', author === 'Human' ? 'human' : author === 'System' ? 'system' : '');
+	const row = element('article', author === '彭总' || author === 'Human' ? 'human' : author === 'System' ? 'system' : '');
 	const authorInfo = roster.get(author);
 	const icon = authorInfo ? face(authorInfo.look) : element('span', 'initial', author[0]);
 	const body = element('div', '');
@@ -677,9 +688,9 @@ function setStatus(status) {
 	if ($('status').dataset.status === status) return;
 	$('status').dataset.status = status;
 	$('status').textContent = statuses[status];
-	text.disabled = status !== 'active';
+	text.disabled = status === 'terminated' || status === 'offline';
 	$('hint').hidden = text.disabled;
-	text.placeholder = text.disabled ? statuses[status] : '写消息，支持 Markdown 和 @ 提及';
+	text.placeholder = text.disabled ? statuses[status] : status === 'active' ? '写消息，支持 Markdown 和 @ 提及' : '发送消息，唤醒原团队继续协作';
 	updateSend();
 }
 
@@ -691,11 +702,11 @@ async function poll() {
 		const { goal, status, members, proposal, entries, latest } = await response.json();
 		const follow = atBottom();
 		setStatus(status);
+		updateRoster(members);
 		if (currentGoal !== goal) {
 			markdown($('goal'), goal);
 			currentGoal = goal;
 		}
-		updateRoster(members);
 		$('proposal').hidden = !proposal;
 		if (proposal) {
 			const kind = proposal.kind === 'complete' ? '完成确认' : '决策提案';

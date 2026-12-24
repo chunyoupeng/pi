@@ -329,6 +329,21 @@ describe("CodemodeGroupComponent", () => {
 		group.dispose();
 	});
 
+	it("distinguishes nested skill reads from ordinary files before and after folding", () => {
+		const group = new CodemodeGroupComponent({}, createFakeTui(), "/repo");
+		const script = group.addCall("c1", { code: "return readBoth();" }, codemodeRenderers);
+		const result = makeCodemodeResult("done", ["read", "read"]);
+		result.details.calls[0]!.args = '{"path":"/repo/.agents/skills/review/SKILL.md"}';
+		result.details.calls[1]!.args = '{"path":"notes.md"}';
+		script.updateResult(result);
+		expect(renderComponent(group)).toContain("[skill] review");
+		group.setPreviewCollapsed(true);
+		const folded = renderComponent(group);
+		expect(folded).toContain("[skill] review");
+		expect(folded).toContain("read ×1");
+		group.dispose();
+	});
+
 	it("keeps every applied diff while running, collapsed, and expanded after a script fails", () => {
 		const group = new CodemodeGroupComponent({ showImages: false }, createFakeTui(), "/repo");
 		const first = group.addCall("c1", { code: "FIRST_SCRIPT" }, codemodeRenderers);

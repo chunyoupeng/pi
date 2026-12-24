@@ -32,6 +32,8 @@ import {
 	replaceTabs,
 	str,
 } from "../render-utils.ts";
+import { skillReadName } from "../skill-read.ts";
+
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize } from "../truncate.ts";
 
 interface CompactReadClassification {
@@ -91,10 +93,9 @@ function getCompactReadClassification(
 	if (!rawPath) return undefined;
 
 	const absolutePath = resolveToCwd(rawPath, cwd);
+	const skill = skillReadName(absolutePath);
+	if (skill) return { kind: "skill", label: skill };
 	const fileName = basename(absolutePath);
-	if (fileName === "SKILL.md") {
-		return { kind: "skill", label: basename(dirname(absolutePath)) || fileName };
-	}
 
 	const docsClassification = getPiDocsClassification(absolutePath);
 	if (docsClassification) return docsClassification;
@@ -105,6 +106,10 @@ function getCompactReadClassification(
 
 	return undefined;
 }
+export function formatSkillLabel(name: string, theme: Theme): string {
+	return theme.fg("customMessageLabel", `\x1b[1m[skill]\x1b[22m `) + theme.fg("customMessageText", name);
+}
+
 function formatCompactReadCall(
 	classification: CompactReadClassification,
 	args: ReadRenderArgs | undefined,
@@ -113,12 +118,7 @@ function formatCompactReadCall(
 ): string {
 	const expandHint = theme.fg(hovered ? "text" : "dim", ` (${keyText("app.tools.expand")} to expand)`);
 	if (classification.kind === "skill") {
-		return (
-			theme.fg("customMessageLabel", `\x1b[1m[skill]\x1b[22m `) +
-			theme.fg("customMessageText", classification.label) +
-			styledReadLineRange(args, theme) +
-			expandHint
-		);
+		return formatSkillLabel(classification.label, theme) + styledReadLineRange(args, theme) + expandHint;
 	}
 
 	return (

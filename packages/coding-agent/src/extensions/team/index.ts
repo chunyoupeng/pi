@@ -1,7 +1,7 @@
 import { Box, Markdown, Text } from "@earendil-works/pi-tui";
 import type { ExtensionContext, ExtensionFactory } from "../../core/extensions/types.ts";
 import { serveTeam } from "../../core/team/server.ts";
-import { type BoardEntry, Team } from "../../core/team/team.ts";
+import { type BoardEntry, humanAuthor, Team } from "../../core/team/team.ts";
 import { getMarkdownTheme } from "../../modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../utils/ansi.ts";
 import { sanitizeBinaryOutput } from "../../utils/shell.ts";
@@ -35,7 +35,12 @@ const teamExtension: ExtensionFactory = (pi) => {
 	pi.registerEntryRenderer<BoardEntry>("team-board", ({ data }, _options, theme) => {
 		if (!data) return;
 		const time = new Date(data.time).toTimeString().slice(0, 5);
-		const color = data.author === "Human" ? "success" : data.author === "System" ? "muted" : "accent";
+		const color =
+			data.author === humanAuthor || data.author === "Human"
+				? "success"
+				: data.author === "System"
+					? "muted"
+					: "accent";
 		const header = `${theme.fg(color, theme.bold(`● ${data.author}`))} ${theme.fg("dim", `#${data.seq} · ${time}`)}`;
 		const text = sanitizeBinaryOutput(stripAnsi(data.text)).replace(/\r/g, "");
 		const box = new Box(1, 0);
@@ -68,7 +73,7 @@ const teamExtension: ExtensionFactory = (pi) => {
 			if (!pi.getAllTools().some((tool) => tool.name === "team")) {
 				throw new Error("Team requires the team tool. Check --tools and --exclude-tools.");
 			}
-			const create = memberFactory(ctx, pi.getActiveTools());
+			const create = memberFactory(ctx, pi.getActiveTools(), pi.getSettings());
 			const peers = new Map<string, ReturnType<typeof create>>();
 			const team = new Team(text, {
 				create(name) {
@@ -76,6 +81,9 @@ const teamExtension: ExtensionFactory = (pi) => {
 				},
 				deliver(name, message) {
 					peers.get(name)?.deliver(message);
+				},
+				pause(name) {
+					peers.get(name)?.pause();
 				},
 				stop(name) {
 					peers.get(name)?.stop();

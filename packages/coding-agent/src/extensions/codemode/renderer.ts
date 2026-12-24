@@ -20,6 +20,8 @@ import {
 	toolTimerMs,
 } from "../../core/tools/render-utils.ts";
 import { formatDiffSummary } from "../../core/tools/renderers/edit.ts";
+import { formatSkillLabel } from "../../core/tools/renderers/read.ts";
+import { nestedSkillReadName } from "../../core/tools/skill-read.ts";
 import { renderDiff } from "../../modes/interactive/components/diff.ts";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import { TOOL_CALL_HEADER_LINES, VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
@@ -89,8 +91,9 @@ function formatCall(call: CodemodeNestedCall, theme: Theme, expanded: boolean): 
 	const args =
 		!expanded && full.length > COLLAPSED_ARGS_CHARS ? `${full.slice(0, COLLAPSED_ARGS_CHARS - 3)}...` : full;
 	const duration = formatDuration(call.durationMs);
-	let line = `${statusIcon(call, theme)} ${theme.fg("toolTitle", call.name)}`;
-	if (args) line += ` ${theme.fg("muted", args)}`;
+	const skill = nestedSkillReadName(call);
+	let line = `${statusIcon(call, theme)} ${skill ? formatSkillLabel(skill, theme) : theme.fg("toolTitle", call.name)}`;
+	if (args && (!skill || expanded)) line += ` ${theme.fg("muted", args)}`;
 	if (duration) line += ` ${theme.fg("dim", duration)}`;
 	if (call.cost) line += ` ${theme.fg("dim", formatCost(call.cost))}`;
 	if (expanded && call.error) line += `\n    ${theme.fg("error", call.error.split("\n").join("\n    "))}`;

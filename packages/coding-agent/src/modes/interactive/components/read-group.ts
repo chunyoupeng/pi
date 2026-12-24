@@ -18,7 +18,8 @@ import {
 	str,
 } from "../../../core/tools/render-utils.ts";
 import { formatDiffSummary } from "../../../core/tools/renderers/edit.ts";
-import { type ReadRenderArgs, styledReadLineRange } from "../../../core/tools/renderers/read.ts";
+import { formatSkillLabel, type ReadRenderArgs, styledReadLineRange } from "../../../core/tools/renderers/read.ts";
+import { skillReadName } from "../../../core/tools/skill-read.ts";
 import { ensurePngTranscoder } from "../../../utils/image-convert.ts";
 import { theme } from "../theme/theme.ts";
 import { renderDiff } from "./diff.ts";
@@ -75,6 +76,7 @@ interface ReadGroupEntry {
 	readonly toolName: string;
 	readonly kind: ActivityKind;
 	args: ReadRenderArgs | undefined;
+	skillName?: string;
 	executionStarted: boolean;
 	argsComplete: boolean;
 	isPartial: boolean;
@@ -157,17 +159,24 @@ export class ReadGroupComponent extends Container {
 			toolCallId,
 			toolName,
 			kind: ACTIVITY_KIND_BY_TOOL[toolName] ?? "read",
-			args: args as ReadRenderArgs | undefined,
+			args: undefined,
 			executionStarted: false,
 			argsComplete: false,
 			isPartial: true,
 		};
+		const setArgs = (value: unknown) => {
+			entry.args = value as ReadRenderArgs | undefined;
+			if (entry.kind === "read") {
+				entry.skillName = skillReadName(entry.args?.file_path ?? entry.args?.path, this.cwd);
+			}
+		};
+		setArgs(args);
 		this.entries.push(entry);
 
 		const handle: ToolCallHandle = {
 			getToolName: () => entry.toolName,
 			updateArgs: (nextArgs) => {
-				entry.args = nextArgs as ReadRenderArgs | undefined;
+				setArgs(nextArgs);
 				this.argsPending = true;
 				this.ui.requestRender();
 			},
@@ -371,9 +380,14 @@ export class ReadGroupComponent extends Container {
 	 * a tool title. Running kinds use the progressive verb and the header ends in `...`.
 	 */
 	private formatHeader(): string {
+		const skills: string[] = [];
 		const order: ActivityKind[] = [];
 		const counts = new Map<ActivityKind, { total: number; running: boolean }>();
 		for (const entry of this.entries) {
+			if (entry.skillName) {
+				skills.push(formatSkillLabel(entry.skillName, theme) + styledReadLineRange(entry.args, theme));
+				continue;
+			}
 			let count = counts.get(entry.kind);
 			if (!count) {
 				count = { total: 0, running: false };
@@ -398,7 +412,7 @@ export class ReadGroupComponent extends Container {
 			!this.expanded && this.hasAnyResult()
 				? theme.fg(hovered ? "text" : "dim", ` (${keyText("app.tools.expand")} to expand)`)
 				: "";
-		return `${parts.join(theme.fg(headerColor, ", "))}${suffix}${hint}`;
+		return `${[...skills, ...parts].join(theme.fg(headerColor, ", "))}${suffix}${hint}`;
 	}
 
 	private formatEntryTarget(entry: ReadGroupEntry): string {
@@ -506,7 +520,10 @@ export class ReadGroupComponent extends Container {
 				.map((entry) => ({ entry, fileChanges: this.formatFileChanges(entry) }))
 				.filter(
 					({ entry, fileChanges }) =>
-						this.expanded || entry === current || Boolean(entry.result?.isError) || Boolean(fileChanges),
+						this.expanded ||
+						(entry === current && !entry.skillName) ||
+						Boolean(entry.result?.isError) ||
+						Boolean(fileChanges),
 				);
 
 			for (const [index, { entry, fileChanges }] of visibleEntries.entries()) {

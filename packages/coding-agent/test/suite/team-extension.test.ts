@@ -20,9 +20,13 @@ import { createHarness, createTestUiContext, getMessageText, type Harness } from
 let harness: Harness;
 let url: string;
 
-async function setup(sessionManager?: SessionManager) {
+async function setup(sessionManager?: SessionManager, baseDelayMs = 5) {
 	url = "";
-	harness = await createHarness({ sessionManager, extensionFactories: [teamExtension] });
+	harness = await createHarness({
+		sessionManager,
+		extensionFactories: [teamExtension],
+		settings: { retry: { enabled: true, baseDelayMs, maxRetries: 1 } },
+	});
 	await harness.session.bindExtensions({
 		uiContext: createTestUiContext({
 			notify(text) {
@@ -46,7 +50,7 @@ function call(action: string, params: Record<string, string | boolean | number> 
 	return fauxAssistantMessage(fauxToolCall("team", { action, ...params }), { stopReason: "toolUse" });
 }
 
-const sleeping = ["Atlas", "Nova", "Echo"].map((name) => ({ name, state: "sleeping" }));
+const sleeping = ["小张", "小王", "小周"].map((name) => ({ name, state: "sleeping" }));
 
 describe("built-in Team", () => {
 	it("starts three independent peers and shows only their public posts without a host turn", async () => {
@@ -63,10 +67,13 @@ describe("built-in Team", () => {
 		const tools = session.getActiveToolNames();
 		const sessions = new Set<string>();
 		const prompts: string[] = [];
+		const systemPrompts: string[] = [];
 		const route: FauxResponseStep = (context, options) => {
-			const name = /You are @(\w+),/.exec(getCurrentSystemPrompt(context.messages))?.[1];
+			const systemPrompt = getCurrentSystemPrompt(context.messages);
+			const name = /你是 @([^\s，,]+)/.exec(systemPrompt)?.[1];
 			if (options?.sessionId) sessions.add(options.sessionId);
 			if (context.messages.at(-1)?.role === "toolResult") return call("sleep", { seconds: 300 });
+			systemPrompts.push(systemPrompt);
 			prompts.push(context.messages.map(getMessageText).join("\n"));
 			return fauxAssistantMessage(
 				[
@@ -87,6 +94,10 @@ describe("built-in Team", () => {
 		for (const prompt of prompts) {
 			expect(prompt).toContain("Shared goal");
 			expect(prompt).not.toContain("Private");
+		}
+		for (const systemPrompt of systemPrompts) {
+			expect(systemPrompt).toContain("彭总");
+			expect(systemPrompt).toContain("打工人");
 		}
 		expect(session.messages).toEqual(previous);
 		expect(session.getActiveToolNames()).toEqual(tools);
@@ -116,7 +127,7 @@ describe("built-in Team", () => {
 				parentId: null,
 				timestamp: new Date().toISOString(),
 				data: {
-					author: "Nova",
+					author: "小王",
 					seq: 4,
 					time: Date.now(),
 					kind: "message",
@@ -128,7 +139,7 @@ describe("built-in Team", () => {
 		);
 		const output = component!.render(60).join("\n");
 		expect(output).not.toContain("\x1b[2J");
-		expect(stripAnsi(output)).toMatch(/Nova #4 .*\n\s*Ready\s+.*verified/);
+		expect(stripAnsi(output)).toMatch(/小王 #4 .*\n\s*Ready\s+.*verified/);
 		expect(output).not.toContain("**");
 	});
 
@@ -142,7 +153,7 @@ describe("built-in Team", () => {
 		setResponses(Array.from({ length: 12 }, () => route));
 		await session.prompt("/team Shared goal");
 		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping }));
-		await session.prompt("@Nova confirm");
+		await session.prompt("@小王 confirm");
 		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping, latest: 3 }));
 		await session.prompt("/team Follow up");
 		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping, latest: 4 }));
@@ -153,7 +164,7 @@ describe("built-in Team", () => {
 		});
 		expect(response.status).toBe(204);
 		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping, latest: 5 }));
-		for (const text of ["Shared goal", "@Nova confirm", "Follow up", "Dashboard input"]) {
+		for (const text of ["Shared goal", "@小王 confirm", "Follow up", "Dashboard input"]) {
 			expect(received.filter((message) => message.endsWith(text))).toHaveLength(3);
 		}
 		await session.prompt("/team stop");
@@ -162,6 +173,91 @@ describe("built-in Team", () => {
 		setResponses([fauxAssistantMessage("Ordinary answer")]);
 		await session.prompt("Ordinary prompt");
 		expect(session.getLastAssistantText()).toBe("Ordinary answer");
+	});
+
+	it("retries transient errors independently without duplicating the goal or asking Human", async () => {
+		const { session, setResponses } = await setup();
+		const attempts = new Map<string, number>();
+		const route: FauxResponseStep = ({ messages }, options) => {
+			const id = options!.sessionId!;
+			const count = (attempts.get(id) ?? 0) + 1;
+			attempts.set(id, count);
+			if (count === 1) return fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" });
+			expect(messages.filter((message) => message.role === "user")).toHaveLength(1);
+			return call("sleep", { seconds: 300 });
+		};
+		setResponses(Array.from({ length: 6 }, () => route));
+		await session.prompt("/team Retry");
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping, latest: 2 }));
+		expect([...attempts.values()]).toEqual([2, 2, 2]);
+	});
+
+	it("delivers input queued during backoff once and clears sleep requested by the old turn", async () => {
+		const { session, setResponses } = await setup(undefined, 300);
+		const attempts = new Map<string, number>();
+		const received: string[] = [];
+		const route: FauxResponseStep = ({ messages }, options) => {
+			const id = options!.sessionId!;
+			const count = (attempts.get(id) ?? 0) + 1;
+			attempts.set(id, count);
+			if (count === 1) return fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" });
+			if (getMessageText(messages.at(-1)).endsWith("New input")) {
+				received.push(id);
+				return call("idle", { text: "Next step?" });
+			}
+			return call("sleep", { seconds: 300 });
+		};
+		setResponses(Array.from({ length: 9 }, () => route));
+		await session.prompt("/team Retry");
+		await vi.waitFor(async () =>
+			expect(await state()).toMatchObject({
+				members: sleeping.map(({ name }) => ({ name, activity: "retry 1/1" })),
+			}),
+		);
+		await session.prompt("New input");
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ status: "waiting" }));
+		expect(received).toHaveLength(3);
+		expect(new Set(received).size).toBe(3);
+	});
+
+	it("waits for Human instead of closing, then resumes the same sessions after completion", async () => {
+		const { session, setResponses, eventsOfType } = await setup();
+		const original = new Set<string>();
+		const resumed = new Set<string>();
+		const route: FauxResponseStep = ({ messages }, options) => {
+			const last = messages.at(-1);
+			const text = getMessageText(last);
+			const id = options!.sessionId!;
+			if (text.endsWith("Start")) {
+				original.add(id);
+				return call("idle", { text: "Which environment?" });
+			}
+			if (text.endsWith("Use local") && getCurrentSystemPrompt(messages).includes("你是 @小张，")) {
+				return call("propose", { kind: "complete", text: "Verified local result" });
+			}
+			const vote = /Proposal #(\d+) \(complete\)/.exec(text);
+			if (vote) return call("vote", { id: Number(vote[1]), round: 1, approve: true, text: "Checked" });
+			if (text.endsWith("Continue")) {
+				resumed.add(id);
+				return call("sleep", { seconds: 300 });
+			}
+			return call("idle");
+		};
+		setResponses(Array.from({ length: 30 }, () => route));
+		await session.prompt("/team Start");
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ status: "waiting" }));
+		const response = await fetch(`${url}message`, {
+			method: "POST",
+			headers: { origin: new URL(url).origin, "content-type": "application/json" },
+			body: JSON.stringify({ text: "Use local" }),
+		});
+		expect(response.status).toBe(204);
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ status: "completed" }));
+		await session.prompt("Continue");
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ status: "active", members: sleeping }));
+		expect(original.size).toBe(3);
+		expect(resumed).toEqual(original);
+		expect(eventsOfType("agent_start")).toHaveLength(0);
 	});
 
 	it("delivers a wake after ACP has consumed the sleeping member's pending tool result", async () => {

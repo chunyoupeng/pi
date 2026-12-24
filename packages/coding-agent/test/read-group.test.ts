@@ -554,6 +554,30 @@ describe("ReadGroupComponent", () => {
 		group.dispose();
 	});
 
+	it("labels streamed skills by name and keeps them out of the folded file count", () => {
+		const group = new ReadGroupComponent({}, createFakeTui(), "/repo");
+		const skill = group.addCall("r1", {});
+		skill.updateArgs({ path: ".agents/skills/review/SKILL.md", offset: 2, limit: 4 });
+		expect(renderComponent(group)).toContain("[skill] review:2-5");
+		expect(renderComponent(group)).not.toContain("Reading 1 file");
+		skill.updateResult({ content: [{ type: "text", text: "SKILL_BODY" }], isError: false });
+		expect(renderComponent(group)).toContain("[skill] review:2-5 (ctrl+o to expand)");
+
+		const file = group.addCall("r2", { path: ".agents/skills/review/references/guide.md" });
+		file.updateResult({ content: [], isError: false });
+		group.seal();
+		group.setPreviewCollapsed(true);
+		const folded = renderComponent(group);
+		expect(folded).toContain("[skill] review:2-5");
+		expect(folded).toContain("Read 1 file");
+		expect(folded).not.toContain("SKILL_BODY");
+		expect(folded).not.toContain("guide.md");
+		group.setExpanded(true);
+		expect(renderComponent(group)).toContain(".agents/skills/review/SKILL.md:2-5");
+		expect(renderComponent(group)).toContain("references/guide.md");
+		group.dispose();
+	});
+
 	it("shows a concise red error summary on the failed call's line when a read fails", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
@@ -820,6 +844,26 @@ describe("InteractiveMode consecutive read grouping", () => {
 		expect(renderComponent(readGroups[3]!)).toContain("└─ src/f.ts");
 		expect(expandedChat).not.toContain("A_BODY");
 		expect(expandedChat).not.toContain("D_BODY");
+	});
+
+	it("keeps skill names and read failures visible when replaying a folded group", () => {
+		const ctx = createFakeInteractiveContext({ collapseToolOutput: true });
+		renderSessionEntries.call(
+			ctx,
+			createEntries([
+				createAssistantMessage([
+					{ type: "toolCall", id: "r1", name: "read", arguments: { file_path: "/repo/.pi/skills/release.md" } },
+					{ type: "toolCall", id: "r2", name: "read", arguments: { path: "review/SKILL.md" } },
+				]),
+				createToolResult("r1", "read", "SKILL_BODY"),
+				createToolResult("r2", "read", "ENOENT: no such file", true),
+			]),
+		);
+		const replay = renderComponent(ctx.chatContainer);
+		expect(replay).toContain("[skill] release");
+		expect(replay).toContain("[skill] review");
+		expect(replay).toContain("ENOENT: no such file");
+		expect(replay).not.toContain("Read 2 files");
 	});
 
 	it("groups consecutive reads identically when replaying session entries", () => {

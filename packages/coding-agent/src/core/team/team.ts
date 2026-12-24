@@ -1,29 +1,36 @@
 import { Consensus, type Resolution } from "./consensus.ts";
 
 const names = [
-	"Atlas",
-	"Nova",
-	"Echo",
-	"Luna",
-	"Sage",
-	"Iris",
-	"Orion",
-	"Pico",
-	"Mira",
-	"Rune",
-	"Sol",
-	"Fern",
-	"River",
-	"Vega",
-	"Kite",
-	"Cedar",
-	"Cove",
-	"Opal",
-	"Reed",
-	"Lyra",
+	"小张",
+	"小王",
+	"小周",
+	"小李",
+	"小陈",
+	"小刘",
+	"小赵",
+	"小孙",
+	"小吴",
+	"小徐",
+	"小郑",
+	"小林",
+	"小何",
+	"小郭",
+	"小马",
+	"小罗",
+	"小梁",
+	"小宋",
+	"小唐",
+	"小许",
 ];
-const founders = names.slice(0, 3);
+export const founders = names.slice(0, 3);
+export const humanAuthor = "彭总";
 export const messageLimit = 4000;
+
+function isMentioned(text: string, target: string): boolean {
+	const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const tail = /\w$/.test(target) ? "(?!\\w)" : "";
+	return new RegExp(`(?:^|[^\\w@])@${escaped}${tail}`, "i").test(text);
+}
 
 export interface Member {
 	name: string;
@@ -46,6 +53,7 @@ export interface BoardEntry {
 export interface TeamHost {
 	create(name: string): void;
 	deliver(name: string, text: string): void;
+	pause(name: string): void;
 	stop(name: string): void;
 	record(entry: BoardEntry): void;
 	ended(): void;
@@ -66,7 +74,8 @@ export class Team {
 	private readonly alarms = new Map<string, NodeJS.Timeout>();
 	private ballotTimer?: NodeJS.Timeout;
 	private nudged = false;
-	private status: "active" | "completed" | "extinct" | "terminated" = "active";
+	private awaitingAnswer = false;
+	private status: "active" | "waiting" | "completed" | "terminated" = "active";
 
 	constructor(goal: string, host: TeamHost) {
 		this.goal = checkedText(goal);
@@ -75,12 +84,17 @@ export class Team {
 
 	start(): void {
 		for (const name of founders) this.add(name);
-		const goal = this.append("Human", "goal", this.goal);
+		const goal = this.append(humanAuthor, "goal", this.goal);
 		this.append("System", "lifecycle", `${founders.map((name) => `@${name}`).join(", ")} joined.`);
 		this.broadcast(goal);
 	}
 
+	/** The board still accepts Human input, including after a completion vote. */
 	get active(): boolean {
+		return this.status !== "terminated";
+	}
+
+	get running(): boolean {
 		return this.status === "active";
 	}
 
@@ -118,13 +132,19 @@ export class Team {
 		return entry;
 	}
 
-	private notify(member: Member, entry: BoardEntry): void {
-		clearTimeout(this.alarms.get(member.name));
-		this.alarms.delete(member.name);
+	/** A queued notification may reach the model after the previous turn requested sleep. */
+	wake(name: string): void {
+		const member = this.member(name);
+		clearTimeout(this.alarms.get(name));
+		this.alarms.delete(name);
 		member.state = "running";
 		member.wakeAt = undefined;
+	}
+
+	private notify(member: Member, entry: BoardEntry): void {
+		this.wake(member.name);
 		// Direct delivery must not skip any older unread board lines.
-		const goal = entry.kind === "lifecycle" && member.offset === 0 ? `Human's initial goal: ${this.goal}\n` : "";
+		const goal = entry.kind === "lifecycle" && member.offset === 0 ? `${humanAuthor}的初始目标：${this.goal}\n` : "";
 		this.host.deliver(member.name, `${goal}Team board #${entry.seq} · ${entry.author}: ${entry.text}`);
 	}
 
@@ -134,19 +154,19 @@ export class Team {
 
 	human(text: string): void {
 		const message = checkedText(text);
-		this.cancelBallot("Human input changed the context.");
+		if (!this.active) throw new Error("Team has ended.");
+		this.status = "active";
+		this.awaitingAnswer = false;
+		this.cancelBallot(`${humanAuthor} input changed the context.`);
 		this.nudged = false;
-		this.broadcast(this.append("Human", "message", message));
+		this.broadcast(this.append(humanAuthor, "message", message));
 	}
 
 	post(name: string, text: string): number {
 		this.member(name);
 		const entry = this.append(name, "message", checkedText(text));
-		const mentions = new Set(
-			[...entry.text.matchAll(/(?:^|[^\w@])@([a-z]+)\b/gi)].map((match) => match[1].toLowerCase()),
-		);
 		for (const member of this.living) {
-			if (name !== member.name && mentions.has(member.name.toLowerCase())) this.notify(member, entry);
+			if (name !== member.name && isMentioned(entry.text, member.name)) this.notify(member, entry);
 		}
 		return entry.seq;
 	}
@@ -198,6 +218,14 @@ export class Team {
 		if (member?.state === "running") member.activity = tool;
 	}
 
+	ask(name: string, question: string): void {
+		this.member(name);
+		const text = checkedText(question);
+		if (this.consensus.proposal?.kind === "complete") this.cancelBallot(`Waiting for ${humanAuthor} input.`);
+		this.awaitingAnswer = true;
+		this.append(name, "message", text);
+	}
+
 	settled(name: string, interrupted = false): void {
 		const member = this.members.get(name);
 		if (member?.state !== "running") return;
@@ -208,20 +236,19 @@ export class Team {
 	}
 
 	private checkIdle(): void {
-		if (
-			!this.active ||
-			this.nudged ||
-			this.consensus.proposal ||
-			!this.living.every((member) => member.state === "idle")
-		)
+		if (!this.running || this.consensus.proposal || !this.living.every((member) => member.state === "idle")) return;
+		if (this.awaitingAnswer || this.nudged) {
+			this.status = "waiting";
+			this.append("System", "lifecycle", `Team is waiting for ${humanAuthor}. Send a message to continue.`);
 			return;
+		}
 		// Do not turn an idle check into an endless conversation between idle agents.
 		this.nudged = true;
 		this.broadcast(
 			this.append(
 				"System",
 				"system",
-				"@everyone All members are idle. Independently check the goal. Continue, propose completion, retire, or stay idle if blocked.",
+				`@everyone Check ${humanAuthor}'s full goal. Continue unblocked work. If blocked, report to ${humanAuthor} and idle. Propose completion only if every requested outcome is verified.`,
 			),
 		);
 	}
@@ -243,10 +270,14 @@ export class Team {
 	retire(name: string): void {
 		const member = this.member(name);
 		this.cancelBallot("Membership changed.");
+		if (this.living.length === 1) {
+			this.wake(name);
+			this.settled(name, true);
+			return;
+		}
 		this.remove(member);
 		this.append("System", "lifecycle", `@${name} retired.`);
-		if (!this.living.length) this.finish("extinct");
-		else this.checkIdle();
+		this.checkIdle();
 	}
 
 	private remove(member: Member): void {
@@ -259,6 +290,8 @@ export class Team {
 	}
 
 	propose(name: string, kind: "decision" | "complete", text: string): void {
+		if (kind === "complete" && this.awaitingAnswer)
+			throw new Error(`Waiting for ${humanAuthor} input. Continue unblocked work or idle.`);
 		const opening = this.consensus.propose(
 			this.entries.length + 1,
 			name,
@@ -287,7 +320,20 @@ export class Team {
 		if (result.kind === "pending") return;
 		clearTimeout(this.ballotTimer);
 		if (result.complete) {
-			this.finish("completed");
+			this.status = "completed";
+			for (const member of this.living) {
+				clearTimeout(this.alarms.get(member.name));
+				member.wakeAt = undefined;
+				member.activity = undefined;
+				member.state = "idle";
+				this.host.pause(member.name);
+			}
+			this.alarms.clear();
+			this.append(
+				"System",
+				"lifecycle",
+				"Team completed this round. Send a message to continue, or /team stop to close.",
+			);
 		} else if (result.kind === "round") {
 			this.openRound(entry);
 		} else if (result.kind !== "cancelled") {
@@ -298,13 +344,9 @@ export class Team {
 	shutdown(): void {
 		if (!this.active) return;
 		this.cancelBallot("Session ended.");
-		this.finish("terminated");
-	}
-
-	private finish(status: "completed" | "extinct" | "terminated"): void {
 		for (const member of this.living) this.remove(member);
-		this.append("System", "lifecycle", `Team ${status}.`);
-		this.status = status;
+		this.append("System", "lifecycle", "Team terminated.");
+		this.status = "terminated";
 		this.host.ended();
 	}
 }

@@ -1,6 +1,7 @@
 // An activity group: `Read 2 files, ran 1 shell command` with a rolling `└─` line for the current call, failed
 // calls and commands that changed files kept listed, and every call with its output when expanded.
 // Pi's exploration tools and the ACP provider's native reads and commands render the same way.
+import { skillReadName } from "@earendil-works/pi-coding-agent/core/tools/skill-read.ts";
 import type { ReactNode } from "react";
 import {
 	acpCommand,
@@ -40,6 +41,7 @@ interface RowView {
 	failed: boolean;
 	running: boolean;
 	target: ReactNode;
+	skill?: string;
 	output: string;
 	errorSummary: string | undefined;
 	durationMs: number | undefined;
@@ -69,7 +71,10 @@ export function ActivityGroupView({
 	const current = expanded ? undefined : currentRow(group, views, now);
 	const visible = views
 		.map((view, index) => ({ view, index }))
-		.filter(({ view, index }) => expanded || index === current || view.failed || view.fileChanges.length > 0);
+		.filter(
+			({ view, index }) =>
+				expanded || (index === current && !view.skill) || view.failed || view.fileChanges.length > 0,
+		);
 	const anyFailed = views.some((view) => view.failed);
 	return (
 		<div className={visible.length > 0 ? "tool-block activity-group has-body" : "tool-block activity-group"}>
@@ -175,9 +180,14 @@ function ActivityRowView({
 }
 
 /** `Read 2 files, ran 1 shell command...` in order of first appearance; running kinds use the progressive verb. */
-function header(views: RowView[]): string {
+function header(views: RowView[]): ReactNode {
+	const skills: string[] = [];
 	const counts = new Map<ActivityKind, { total: number; running: boolean }>();
 	for (const view of views) {
+		if (view.skill) {
+			skills.push(`[skill] ${view.skill}`);
+			continue;
+		}
 		const count = counts.get(view.kind) ?? { total: 0, running: false };
 		count.total++;
 		if (!view.finished) count.running = true;
@@ -189,7 +199,14 @@ function header(views: RowView[]): string {
 		const shown = index === 0 ? verb : verb.charAt(0).toLowerCase() + verb.slice(1);
 		return `${shown} ${total} ${total === 1 ? labels.one : labels.many}`;
 	});
-	return `${parts.join(", ")}${views.some((view) => !view.finished) ? "..." : ""}`;
+	return (
+		<>
+			{skills.length > 0 ? <span className="accent">{skills.join(", ")}</span> : null}
+			{skills.length && parts.length ? ", " : ""}
+			{parts.join(", ")}
+			{views.some((view) => !view.finished) ? "..." : ""}
+		</>
+	);
 }
 
 /**
@@ -244,7 +261,7 @@ function piRowView(
 		finished: run.result !== undefined,
 		failed,
 		running: run.startedAt !== undefined && run.result === undefined,
-		target: piTarget(kind, run.name, args, paths),
+		...piTarget(kind, run.name, args, paths),
 		output: text,
 		errorSummary: failed ? errorSummary(kind, text) : undefined,
 		durationMs: run.durationMs,
@@ -258,7 +275,12 @@ function piRowView(
 	};
 }
 
-function piTarget(kind: ActivityKind, name: string, args: Record<string, unknown>, paths: PathContext): string {
+function piTarget(
+	kind: ActivityKind,
+	name: string,
+	args: Record<string, unknown>,
+	paths: PathContext,
+): Pick<RowView, "target" | "skill"> {
 	const str = (value: unknown) => (typeof value === "string" ? value : "");
 	switch (kind) {
 		case "read": {
@@ -267,16 +289,22 @@ function piTarget(kind: ActivityKind, name: string, args: Record<string, unknown
 			const limit = typeof args.limit === "number" ? args.limit : undefined;
 			const range =
 				offset !== undefined ? (limit !== undefined ? `:${offset}-${offset + limit - 1}` : `:${offset}`) : "";
-			return `${path ? displayPath(path, paths.cwd, paths.home) : "…"}${range}`;
+			const skill = skillReadName(path, paths.cwd);
+			return {
+				target: `${path ? displayPath(path, paths.cwd, paths.home) : "…"}${range}`,
+				skill: skill && skill + range,
+			};
 		}
 		case "list":
-			return displayPath(str(args.path) || ".", paths.cwd, paths.home);
+			return { target: displayPath(str(args.path) || ".", paths.cwd, paths.home) };
 		case "search": {
 			const pattern = str(args.pattern);
-			return `${name === "grep" ? `/${pattern}/` : pattern} in ${displayPath(str(args.path) || ".", paths.cwd, paths.home)}`;
+			return {
+				target: `${name === "grep" ? `/${pattern}/` : pattern} in ${displayPath(str(args.path) || ".", paths.cwd, paths.home)}`,
+			};
 		}
 		case "shell":
-			return shellLine(name === "powershell" ? "PS>" : "$", str(args.command));
+			return { target: shellLine(name === "powershell" ? "PS>" : "$", str(args.command)) };
 	}
 }
 
@@ -290,15 +318,18 @@ function acpRowView(
 	const failed = entry.toolCall.status === "failed";
 	const output = acpOutput(entry);
 	const path = acpPath(entry);
+	const skill = kind === "read" ? skillReadName(path, paths.cwd) : undefined;
+	const range = acpReadRange(entry.toolCall);
 	return {
 		kind,
+		skill: skill && skill + range,
 		finished,
 		failed,
 		running: !finished,
 		target:
 			kind === "shell"
 				? shellLine("$", acpCommand(entry.toolCall))
-				: `${path ? displayPath(path, paths.cwd, paths.home) : (entry.toolCall.title ?? entry.toolCall.toolCallId)}${acpReadRange(entry.toolCall)}`,
+				: `${path ? displayPath(path, paths.cwd, paths.home) : (entry.toolCall.title ?? entry.toolCall.toolCallId)}${range}`,
 		output,
 		errorSummary: failed ? errorSummary(kind, output) : undefined,
 		durationMs: entry.durationMs,

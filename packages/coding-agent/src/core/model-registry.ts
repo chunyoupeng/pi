@@ -46,7 +46,8 @@ export { clearApiKeyCache } from "./provider-composer.ts";
  * Coding-agent internals use ModelRuntime directly.
  */
 export class ModelRegistry {
-	private readonly runtime: ModelRuntime;
+	/** @internal Shared by isolated sessions of built-in extensions. */
+	readonly runtime: ModelRuntime;
 
 	constructor(runtime: ModelRuntime) {
 		this.runtime = runtime;
