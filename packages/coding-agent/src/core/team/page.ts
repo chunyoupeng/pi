@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getExportTemplateDir } from "../../config.ts";
+import { messageLimit } from "./team.ts";
 
 // Use the same offline scripts as HTML export, including in standalone binaries.
 export function teamPage(): string {
@@ -423,7 +424,7 @@ body:not(.reading) #clear { display: none }
 		</div>
 		<form id="form">
 			<div class="row compose">
-				<textarea id="text" aria-label="发送到白板" aria-describedby="hint" placeholder="连接中" rows="1" maxlength="4000" disabled></textarea>
+				<textarea id="text" aria-label="发送到白板" aria-describedby="hint" placeholder="连接中" rows="1" maxlength="${messageLimit}" disabled></textarea>
 				<button class="send" id="send" type="submit" title="Enter 发送，Shift + Enter 换行" disabled>发送 ↑</button>
 			</div>
 			<div id="hint" hidden>

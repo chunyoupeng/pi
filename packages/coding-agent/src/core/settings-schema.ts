@@ -513,7 +513,10 @@ export const SettingsSchema = Type.Object(
 						}),
 					),
 					maxTurnsPerRound: Type.Optional(
-						Type.Number({ description: "Soft turn limit per human round before pausing Team (0 disables)." }),
+						Type.Number({
+							description:
+								"Optional soft turn limit per human round before pausing Team (default 0: unlimited).",
+						}),
 					),
 					style: Type.Optional(
 						Type.Union([Type.Literal("default"), Type.Literal("strict")], {

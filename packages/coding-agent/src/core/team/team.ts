@@ -21,13 +21,25 @@ const defaultNames = [
 	"小宋",
 	"小唐",
 	"小许",
+	"小韩",
+	"小冯",
+	"小董",
+	"小萧",
+	"小程",
+	"小曹",
+	"小袁",
+	"小邓",
+	"小傅",
+	"小沈",
 ];
 export const founders = defaultNames.slice(0, 3);
 export const humanAuthor = "彭总";
-export const messageLimit = 4000;
-export const defaultBallotTimeoutMs = 120000;
-export const defaultMaxTurnsPerRound = 40;
-const maxBallotExtensions = 3;
+export const messageLimit = 16000;
+export const defaultBallotTimeoutMs = 300000;
+export const defaultMaxTurnsPerRound = 0;
+export const maxChildrenPerMember = 8;
+export const maxLivingMembers = 16;
+const maxBallotExtensions = 6;
 const claimKeyLimit = 160;
 const claimNoteLimit = 400;
 
@@ -430,13 +442,13 @@ export class Team {
 		let cursor = after ?? (sequential ? member.offset : 0);
 		const entries: BoardEntry[] = [];
 		let size = 0;
-		while (cursor < this.entries.length && entries.length < 30) {
+		while (cursor < this.entries.length && entries.length < 50) {
 			const entry = this.entries[cursor];
 			if (
 				(!author || entry.author.toLowerCase() === author.toLowerCase()) &&
 				(!search || entry.text.toLowerCase().includes(search))
 			) {
-				if (size && size + entry.text.length > 12000) break;
+				if (size && size + entry.text.length > 32000) break;
 				entries.push(entry);
 				size += entry.text.length;
 			}
@@ -448,8 +460,14 @@ export class Team {
 
 	spawn(name: string): string {
 		const parent = this.member(name);
-		if (parent.children >= 3 || this.living.length >= 8 || this.members.size >= this.rosterNames.length) {
-			throw new Error(`Spawn limit: 3 per member, 8 living, ${this.rosterNames.length} total.`);
+		if (
+			parent.children >= maxChildrenPerMember ||
+			this.living.length >= maxLivingMembers ||
+			this.members.size >= this.rosterNames.length
+		) {
+			throw new Error(
+				`Spawn limit: ${maxChildrenPerMember} per member, ${maxLivingMembers} living, ${this.rosterNames.length} total.`,
+			);
 		}
 		const child = this.rosterNames[this.members.size];
 		this.add(child, name);

@@ -95,7 +95,7 @@ async function receive(req: IncomingMessage, res: ServerResponse, team: Team): P
 		req.setEncoding("utf8");
 		for await (const chunk of req) {
 			body += chunk;
-			if (body.length > 25000) {
+			if (body.length > 65536) {
 				res.writeHead(413).end();
 				return;
 			}

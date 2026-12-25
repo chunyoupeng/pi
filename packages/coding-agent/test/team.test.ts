@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { serveTeam } from "../src/core/team/server.ts";
-import { Team } from "../src/core/team/team.ts";
+import { defaultBallotTimeoutMs, maxChildrenPerMember, maxLivingMembers, Team } from "../src/core/team/team.ts";
 
 function setup() {
 	const host = { create: vi.fn(), deliver: vi.fn(), pause: vi.fn(), stop: vi.fn(), record: vi.fn(), ended: vi.fn() };
@@ -61,14 +61,15 @@ describe("Team board", () => {
 
 	it("caps descendants and keeps the last member available for follow-up", () => {
 		const { team, host } = setup();
-		for (let i = 0; i < 3; i++) team.spawn("小张");
+		for (let i = 0; i < maxChildrenPerMember; i++) team.spawn("小张");
 		team.retire("小周");
 		expect(() => team.spawn("小张")).toThrow(/limit/);
 		team.retire("小张");
 		expect(() => team.post("小张", "ghost")).toThrow();
-		for (let i = 0; i < 3; i++) team.spawn("小王");
-		team.spawn("小李");
-		expect(() => team.spawn("小陈")).toThrow(/limit/);
+		const remainingToLivingCap =
+			maxLivingMembers - team.snapshot().members.filter((m) => m.state !== "killed").length;
+		for (let i = 0; i < remainingToLivingCap; i++) team.spawn("小王");
+		expect(() => team.spawn("小李")).toThrow(/limit/);
 		for (const member of team.snapshot(0).members) if (member.state !== "killed") team.retire(member.name);
 		expect(team.snapshot().status).toBe("waiting");
 		expect(host.ended).not.toHaveBeenCalled();
@@ -104,6 +105,15 @@ describe("Team board", () => {
 		host.deliver.mockClear();
 		team.human("没有点名则默认广播", { targeted: true });
 		expect(host.deliver.mock.calls.map(([name]) => name)).toEqual(["小张", "小王", "小周"]);
+	});
+
+	it("does not pause by default when turns exceed 40", () => {
+		const { team } = setup();
+		for (let i = 0; i < 50; i++) {
+			expect(team.recordTurn("小张", { inputTokens: 10, outputTokens: 5 })).toBe(false);
+		}
+		expect(team.snapshot().status).toBe("active");
+		expect(team.snapshot().usage).toMatchObject({ roundTurns: 50, maxTurnsPerRound: 0 });
 	});
 
 	it("tracks usage, pauses on per-round turn budget, and recovers idle checks after peer progress", () => {
@@ -188,7 +198,7 @@ describe("Team ballot lifecycle", () => {
 		expect(host.deliver).toHaveBeenCalledTimes(3);
 		team.vote("小张", 3, 1, true, "Good");
 		team.vote("小王", 3, 1, true, "Good");
-		vi.advanceTimersByTime(120000);
+		vi.advanceTimersByTime(defaultBallotTimeoutMs);
 		expect(team.snapshot(0).proposal).toBeUndefined();
 		expect(team.active).toBe(true);
 		team.propose("小周", "complete", "Ready");
@@ -218,11 +228,11 @@ describe("Team ballot lifecycle", () => {
 		team.vote("小张", 3, 1, true, "Checked");
 		team.vote("小王", 3, 1, true, "Checked");
 		team.activity("小周", "bash");
-		vi.advanceTimersByTime(120000);
+		vi.advanceTimersByTime(defaultBallotTimeoutMs);
 		expect(team.snapshot().proposal).toMatchObject({ id: 3, extended: true });
 		expect(team.snapshot().status).toBe("active");
 		team.activity("小周", undefined);
-		vi.advanceTimersByTime(120000);
+		vi.advanceTimersByTime(defaultBallotTimeoutMs);
 		expect(team.snapshot().proposal).toBeUndefined();
 		expect(team.snapshot().status).toBe("completed");
 		team.shutdown();
