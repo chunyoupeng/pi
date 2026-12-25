@@ -491,6 +491,40 @@ export const SettingsSchema = Type.Object(
 				default: SETTINGS_DEFAULTS.fullscreenWheelScrollLines,
 			}),
 		),
+		team: Type.Optional(
+			Type.Object(
+				{
+					humanAuthor: Type.Optional(
+						Type.String({ description: "Display name used for Human posts on the Team board." }),
+					),
+					names: Type.Optional(
+						Type.Array(Type.String(), {
+							description: "Roster names assigned to initial and spawned Team peers.",
+						}),
+					),
+					models: Type.Optional(
+						Type.Array(Type.String(), {
+							description: "Optional model specs (with optional :thinkingLevel) rotated across Team peers.",
+						}),
+					),
+					ballotTimeoutMs: Type.Optional(
+						Type.Number({
+							description: "Base ballot round timeout in milliseconds (auto-extended while tools run).",
+						}),
+					),
+					maxTurnsPerRound: Type.Optional(
+						Type.Number({ description: "Soft turn limit per human round before pausing Team (0 disables)." }),
+					),
+					style: Type.Optional(
+						Type.Union([Type.Literal("default"), Type.Literal("strict")], {
+							description:
+								"Team peer prompt style: default workplace persona or strict neutral engineering tone.",
+						}),
+					),
+				},
+				{ description: "Settings for the built-in /team leaderless peer extension." },
+			),
+		),
 		queueMode: Type.Optional(
 			Type.Union([Type.Literal("all"), Type.Literal("one-at-a-time")], {
 				description: "Legacy setting migrated to steeringMode.",
@@ -535,6 +569,7 @@ export type PackageSource = Static<typeof PackageSourceSchema>;
 export type FullscreenExitOutput = NonNullable<SettingsInput["fullscreenExitOutput"]>;
 export type TuiMode = NonNullable<SettingsInput["tuiMode"]>;
 export type CacheWarmingMode = NonNullable<SettingsInput["cacheWarming"]>;
+export type TeamSettings = NonNullable<SettingsInput["team"]>;
 export interface Settings
 	extends Omit<SettingsInput, "queueMode" | "retry" | "showCacheMissNotices" | "skills" | "websockets"> {
 	retry?: RetrySettings;

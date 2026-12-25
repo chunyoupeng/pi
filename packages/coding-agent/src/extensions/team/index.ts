@@ -8,6 +8,22 @@ import { sanitizeBinaryOutput } from "../../utils/shell.ts";
 import { memberFactory } from "./member.ts";
 import { teamTool } from "./tool.ts";
 
+function formatTeamStatus(team: Team): string {
+	const snap = team.snapshot();
+	if (snap.status === "completed") return "Team · 本轮已完成 · /team stop";
+	if (snap.status === "waiting") return `Team · 等待${snap.humanAuthor} · /team stop`;
+	const running = snap.members.filter((member) => member.state === "running").length;
+	const parts = ["Team"];
+	if (snap.proposal) {
+		parts.push(`投票 #${snap.proposal.id} (${snap.proposal.voted.length}/${snap.proposal.total})`);
+	} else {
+		parts.push(`${running} 工作中`);
+	}
+	if (snap.claims.length > 0) parts.push(`${snap.claims.length} 认领`);
+	parts.push("/team stop");
+	return parts.join(" · ");
+}
+
 const teamExtension: ExtensionFactory = (pi) => {
 	let current: Team | undefined;
 	let page: Awaited<ReturnType<typeof serveTeam>> | undefined;
@@ -35,12 +51,8 @@ const teamExtension: ExtensionFactory = (pi) => {
 	pi.registerEntryRenderer<BoardEntry>("team-board", ({ data }, _options, theme) => {
 		if (!data) return;
 		const time = new Date(data.time).toTimeString().slice(0, 5);
-		const color =
-			data.author === humanAuthor || data.author === "Human"
-				? "success"
-				: data.author === "System"
-					? "muted"
-					: "accent";
+		const isHuman = data.author === humanAuthor || data.author === "Human" || data.author === current?.humanAuthor;
+		const color = isHuman ? "success" : data.author === "System" ? "muted" : "accent";
 		const header = `${theme.fg(color, theme.bold(`● ${data.author}`))} ${theme.fg("dim", `#${data.seq} · ${time}`)}`;
 		const text = sanitizeBinaryOutput(stripAnsi(data.text)).replace(/\r/g, "");
 		const box = new Box(1, 0);
@@ -49,7 +61,7 @@ const teamExtension: ExtensionFactory = (pi) => {
 		return box;
 	});
 	pi.registerCommand("team", {
-		description: "Start three background peers with /team <goal>, show the board URL, or /team stop",
+		description: "Start background peers with /team <goal>, /team only @Name <msg>, show URL, or /team stop",
 		async handler(args, ctx) {
 			if (starting || closed) return;
 			const text = args.trim();
@@ -63,7 +75,11 @@ const teamExtension: ExtensionFactory = (pi) => {
 				return;
 			}
 			if (current?.active) {
-				current.human(text);
+				if (text.startsWith("only ")) {
+					current.human(text.slice(5), { targeted: true });
+				} else {
+					current.human(text);
+				}
 				return;
 			}
 			if (!ctx.isIdle() || ctx.hasPendingMessages()) {
@@ -73,29 +89,42 @@ const teamExtension: ExtensionFactory = (pi) => {
 			if (!pi.getAllTools().some((tool) => tool.name === "team")) {
 				throw new Error("Team requires the team tool. Check --tools and --exclude-tools.");
 			}
-			const create = memberFactory(ctx, pi.getActiveTools(), pi.getSettings());
+			const settings = pi.getSettings();
+			const create = memberFactory(ctx, pi.getActiveTools(), settings);
 			const peers = new Map<string, ReturnType<typeof create>>();
-			const team = new Team(text, {
-				create(name) {
-					peers.set(name, create(name, team));
+			let activeServer: Awaited<ReturnType<typeof serveTeam>> | undefined;
+			const team = new Team(
+				text,
+				{
+					create(name) {
+						peers.set(name, create(name, team));
+					},
+					deliver(name, message) {
+						peers.get(name)?.deliver(message);
+					},
+					pause(name) {
+						peers.get(name)?.pause();
+					},
+					stop(name) {
+						peers.get(name)?.stop();
+						peers.delete(name);
+					},
+					record(entry) {
+						pi.appendEntry("team-board", entry);
+					},
+					changed() {
+						if (!closed && current === team && team.active) {
+							ctx.ui.setStatus("team", formatTeamStatus(team));
+						}
+						activeServer?.notify();
+					},
+					ended() {
+						if (!closed) ctx.ui.setStatus("team", undefined);
+						activeServer?.notify();
+					},
 				},
-				deliver(name, message) {
-					peers.get(name)?.deliver(message);
-				},
-				pause(name) {
-					peers.get(name)?.pause();
-				},
-				stop(name) {
-					peers.get(name)?.stop();
-					peers.delete(name);
-				},
-				record(entry) {
-					pi.appendEntry("team-board", entry);
-				},
-				ended() {
-					if (!closed) ctx.ui.setStatus("team", undefined);
-				},
-			});
+				settings.team,
+			);
 			starting = true;
 			try {
 				const server = await serveTeam(team);
@@ -103,10 +132,11 @@ const teamExtension: ExtensionFactory = (pi) => {
 					server.close();
 					return;
 				}
+				activeServer = server;
 				page?.close();
 				page = server;
 				current = team;
-				ctx.ui.setStatus("team", "Team · /team stop");
+				ctx.ui.setStatus("team", formatTeamStatus(team));
 				ctx.ui.notify(`Team: ${server.url}`, "info");
 				team.start();
 			} finally {

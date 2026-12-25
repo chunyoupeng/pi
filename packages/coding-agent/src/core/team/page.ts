@@ -54,7 +54,15 @@ header { height: 76px; justify-content: space-between }
 .brand::after { content: '.'; color: var(--accent) }
 header h1 { border-left: 1px solid var(--line); padding-left: 16px; margin-left: 6px; font-size: 15px }
 #status, .state { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap }
-#status, .heading .count { padding: 4px 10px; border-radius: 20px; background: var(--soft) }
+#status, .heading .count, .pill { padding: 4px 10px; border-radius: 20px; background: var(--soft) }
+.header-right { gap: 8px; flex-wrap: wrap; justify-content: flex-end }
+#usage { font: 12px var(--mono); color: var(--muted); white-space: nowrap }
+#stop {
+	font-size: 12px; font-weight: 600; color: var(--muted); padding: 4px 11px; border-radius: 20px;
+	border: 1px solid var(--line); background: var(--surface); transition: background .15s, color .15s, border-color .15s;
+}
+#stop:hover { color: var(--error); border-color: var(--error); background: color-mix(in srgb, var(--error) 8%, transparent) }
+#stop[data-confirm=true] { color: #fff; background: var(--error); border-color: var(--error) }
 #status::before, .state::before {
 	content: ''; display: inline-block; width: 6px; height: 6px; margin: 0 7px 2px 0;
 	background: currentColor; border-radius: 50%;
@@ -81,16 +89,47 @@ aside { display: flex; flex-direction: column; gap: 18px; min-height: 0 }
 .panel { padding: 20px 12px 12px; overflow: auto; flex: 1 }
 .panel .heading { margin: 0 10px 14px }
 .heading .count { font-size: 12px; padding: 3px 8px }
+.member-wrap { position: relative; display: flex; align-items: center; gap: 2px }
 .member {
-	width: 100%; padding: 14px 10px; text-align: left; gap: 12px; border-radius: 12px;
-	transition: background .15s;
+	position: relative; flex: 1; min-width: 0; padding: 13px 10px; text-align: left; gap: 11px; border-radius: 12px;
+	transition: background .18s, box-shadow .18s, transform .18s;
 }
 .member:hover, .member:focus-visible, .icon:hover { background: var(--soft) }
+.member.spotlight { background: var(--tint); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent) }
 .member span { min-width: 0 }
 .member strong, .member small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
 .member small { font: 12px/1.5 var(--mono); margin-top: 2px }
 .member .face { font-size: 13px }
-.member .state { margin-left: auto }
+.member .state { margin-left: auto; flex: none }
+.quick-at {
+	opacity: 0; flex: none; font: 600 12px var(--mono); color: var(--accent); background: var(--tint);
+	width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center;
+	transition: opacity .15s, transform .15s, background .15s;
+}
+.member-wrap:hover .quick-at, .member-wrap:focus-within .quick-at, .quick-at:focus-visible { opacity: 1 }
+.quick-at:hover { transform: scale(1.1); background: var(--accent); color: var(--surface) }
+.bubble {
+	position: absolute; left: 46px; top: -8px; z-index: 4; pointer-events: none;
+	max-width: calc(100% - 56px); padding: 3px 9px; border-radius: 12px 12px 12px 3px;
+	font-size: 11.5px; font-weight: 600; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+	color: var(--surface); background: var(--ink); box-shadow: 0 4px 12px #10182424;
+	opacity: 0; transform: translateY(6px) scale(.86); transition: opacity .2s, transform .24s cubic-bezier(.22,1.4,.36,1);
+}
+.bubble.show { opacity: 1; transform: translateY(0) scale(1) }
+.bubble[data-tone=accent] { background: var(--accent); color: #fff }
+.bubble[data-tone=warn] { background: var(--error); color: #fff }
+.bubble[data-tone=violet] { background: var(--violet); color: #fff }
+.claims-panel { flex: none; padding: 14px 14px 12px; max-height: 24dvh; overflow: auto }
+.claims-panel .heading { margin: 0 2px 10px }
+#claims { display: flex; flex-direction: column; gap: 6px }
+.claim-item {
+	display: flex; align-items: baseline; gap: 8px; padding: 6px 9px; border-radius: 10px;
+	background: var(--soft); font-size: 12.5px; text-align: left; width: 100%;
+	transition: background .15s;
+}
+.claim-item:hover { background: var(--tint) }
+.claim-item code { font: 12px var(--mono); color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.claim-owner { margin-left: auto; font-size: 11.5px; color: var(--accent); font-weight: 600; flex: none }
 [data-state=killed] { filter: grayscale(1); color: var(--muted) }
 #archive { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px }
 summary { padding: 4px 10px }
@@ -118,10 +157,44 @@ summary { padding: 4px 10px }
 @media (prefers-reduced-motion: no-preference) {
 	[data-state=running] .face { animation: float 3s ease-in-out infinite }
 	[data-state=running] .face::before, [data-state=idle] .face::before { animation: blink 5s infinite }
-	.member:nth-child(even) .face, .member:nth-child(even) .face::before { animation-delay: -1.4s }
+	.member-wrap:nth-child(even) .face, .member-wrap:nth-child(even) .face::before { animation-delay: -1.4s }
+	.face[data-react=pinged] { animation: pingJump .65s cubic-bezier(.22,1.5,.36,1) 2, pingRing .9s ease-out 2 }
+	.face[data-react=pinged]::before { animation: widen .65s ease 2 }
+	.face[data-react=poked] { animation: pokeHop .45s cubic-bezier(.22,1.5,.36,1) }
+	.face[data-react=talking] { animation: talkNod .42s ease-in-out 2 }
+	.face[data-react=claimed] { animation: claimPop .55s cubic-bezier(.22,1.5,.36,1) }
+	.face[data-react=voted-yes] { animation: happyNod .45s ease-in-out 2 }
+	.face[data-react=voted-no] { animation: headShake .48s ease-in-out 2 }
+	.face[data-react=spawned] { animation: spawnPop .65s cubic-bezier(.2,1.6,.35,1) }
+	.face[data-react=awake] { animation: spawnPop .5s cubic-bezier(.2,1.5,.35,1) }
+	.face[data-react=oops] { animation: dizzy .55s ease-in-out 2 }
+	.face[data-react=celebrate] { animation: victory .55s cubic-bezier(.22,1.5,.36,1) 3 }
 	@keyframes float { 50% { transform: translateY(-3px) rotate(4deg) } }
 	@keyframes blink { 0%, 44%, 48%, 100% { transform: none } 46% { transform: scaleY(.1) } }
+	@keyframes widen { 50% { transform: scale(1.22, 1.32) } }
+	@keyframes pingJump { 0%, 100% { transform: none } 35% { transform: translateY(-7px) scale(1.1) rotate(-7deg) } 70% { transform: translateY(-2px) rotate(6deg) } }
+	@keyframes pingRing { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent) } 100% { box-shadow: 0 0 0 11px transparent } }
+	@keyframes pokeHop { 0%, 100% { transform: none } 45% { transform: translateY(-6px) scale(1.12) rotate(8deg) } }
+	@keyframes talkNod { 0%, 100% { transform: none } 50% { transform: translateY(-3px) scale(1.06, .95) } }
+	@keyframes claimPop { 0%, 100% { transform: none } 40% { transform: scale(1.18) rotate(-5deg) } 75% { transform: scale(.96) rotate(3deg) } }
+	@keyframes happyNod { 0%, 100% { transform: none } 50% { transform: translateY(3px) scale(1.06, .92) } }
+	@keyframes headShake { 0%, 100% { transform: none } 25% { transform: translateX(-4px) rotate(-8deg) } 75% { transform: translateX(4px) rotate(8deg) } }
+	@keyframes spawnPop { 0% { transform: scale(.3) rotate(-14deg) } 60% { transform: scale(1.16) rotate(6deg) } 100% { transform: none } }
+	@keyframes dizzy { 0%, 100% { transform: none } 30% { transform: rotate(-12deg) translateX(-2px) } 70% { transform: rotate(12deg) translateX(2px) } }
+	@keyframes victory { 0%, 100% { transform: none } 45% { transform: translateY(-8px) scale(1.12) rotate(-8deg) } 75% { transform: translateY(-3px) rotate(8deg) } }
 }
+.face[data-react=voted-no], .face[data-react=oops] { box-shadow: 0 0 0 3px color-mix(in srgb, var(--error) 45%, transparent) }
+.face[data-react=claimed], .face[data-react=voted-yes], .face[data-react=celebrate] { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent) }
+.mention-chip { cursor: pointer; transition: filter .15s, transform .15s }
+.mention-chip:hover { filter: brightness(.95) }
+.claim-entry { background: color-mix(in srgb, var(--tint) 38%, transparent); border-radius: 10px; padding: 12px 10px; margin: 4px -10px }
+#proposal-bar { justify-content: space-between; gap: 10px; flex-wrap: wrap }
+#countdown { font: 12px var(--mono); color: var(--accent) }
+#targeted {
+	font-size: 12px; color: var(--muted); padding: 2px 9px; border-radius: 99px;
+	border: 1px solid var(--line); background: var(--surface); transition: all .15s;
+}
+#targeted[aria-pressed=true] { color: var(--accent); background: var(--tint); border-color: transparent; font-weight: 600 }
 .board { display: flex; flex-direction: column; min-height: 0; overflow: hidden }
 .board .heading { padding: 17px var(--pad); border-bottom: 1px solid var(--line); flex-wrap: wrap }
 .search, select, .icon, #recent {
@@ -216,7 +289,9 @@ dd { margin: 0; font-size: 14px; white-space: pre-wrap }
 	main { display: flex; flex-direction: column; gap: 8px }
 	aside { flex: none; padding: 0 var(--pad); gap: 7px }
 	.mission { padding: 10px 14px; display: flex; gap: 12px; align-items: baseline; border-radius: 12px }
-	.mission svg, .panel .heading, .member small, #hint span { display: none }
+	.mission svg, .panel .heading, .member small, #hint span, .claims-panel, #usage { display: none }
+	.quick-at { opacity: 1 }
+	.bubble { left: 8px; top: -12px; max-width: 140px }
 	.label { margin: 0; flex: none; font-size: 11px; letter-spacing: 0 }
 	#goal { font-size: 15px; max-height: 3.1em }
 	.panel { padding: 0; border: 0; background: none; box-shadow: none; flex: auto }
@@ -278,7 +353,11 @@ body:not(.reading) #clear { display: none }
 <body>
 <header class="row">
 	<div class="row"><span class="brand">pi</span><h1>团队观测台</h1></div>
-	<span id="status" role="status">连接中</span>
+	<div class="row header-right">
+		<span id="usage" class="pill" hidden></span>
+		<span id="status" role="status">连接中</span>
+		<button id="stop" type="button" hidden>停止团队</button>
+	</div>
 </header>
 <main>
 	<aside aria-label="团队成员">
@@ -302,6 +381,10 @@ body:not(.reading) #clear { display: none }
 				<div id="members"></div>
 				<details id="archive" hidden><summary id="archived"></summary><div id="departed"></div></details>
 			</div>
+		</section>
+		<section class="panel claims-panel" id="claims-panel" hidden>
+			<div class="row heading"><h2>认领账本</h2><span class="count" id="claims-count"></span></div>
+			<div id="claims"></div>
 		</section>
 	</aside>
 	<section class="board">
@@ -329,7 +412,11 @@ body:not(.reading) #clear { display: none }
 				</button>
 			</div>
 		</div>
-		<section id="proposal" hidden><strong id="vote"></strong><div id="question" class="md"></div><small id="voters"></small></section>
+		<section id="proposal" hidden>
+			<div class="row" id="proposal-bar"><strong id="vote"></strong><span id="countdown"></span></div>
+			<div id="question" class="md"></div>
+			<small id="voters"></small>
+		</section>
 		<div id="feed">
 			<div id="log" role="log" tabindex="0" aria-label="白板记录"><p id="empty" hidden></p></div>
 			<button id="latest" hidden>回到最新 ↓</button>
@@ -339,7 +426,13 @@ body:not(.reading) #clear { display: none }
 				<textarea id="text" aria-label="发送到白板" aria-describedby="hint" placeholder="连接中" rows="1" maxlength="4000" disabled></textarea>
 				<button class="send" id="send" type="submit" title="Enter 发送，Shift + Enter 换行" disabled>发送 ↑</button>
 			</div>
-			<p id="hint" hidden>消息会通知全员，@ 仅作提及。<span>Enter 发送 · Shift + Enter 换行</span></p>
+			<div id="hint" hidden>
+				<div class="row">
+					<button id="targeted" type="button" aria-pressed="false" title="切换仅唤醒被 @ 提及的成员或全员唤醒">全员唤醒</button>
+					<small id="hint-text">消息会通知全员</small>
+				</div>
+				<span>Enter 发送 · Shift + Enter 换行</span>
+			</div>
 			<p id="error" role="alert" hidden></p>
 		</form>
 	</section>
@@ -360,20 +453,157 @@ ${scripts}
 <script>
 const $ = id => document.getElementById(id);
 const states = { running: '工作中', idle: '空闲', sleeping: '休眠', killed: '已退出' };
-const statuses = { active: '协作中', completed: '本轮已完成 · 可继续', waiting: '等待彭总指示', terminated: '已终止', offline: '连接中断，正在重试' };
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const roster = new Map();
 const log = $('log'), detail = $('detail'), text = $('text');
 const authorFilter = $('author');
-let lastSeq = 0, matches = 0, query = '', sending = false;
-let single = false, lastMatch, currentGoal, currentQuestion;
+let humanName = '彭总';
+let lastSeq = 0, matches = 0, query = '', sending = false, hydrated = false;
+let single = false, lastMatch, currentGoal, currentQuestion, currentProposal, currentClaims = [];
+let targetedMode = false, pollInFlight = false, pollQueued = false, pollTimer, stopConfirmTimer;
 let mentionRegex = buildMentionRegex();
+const bossReplies = ['收到！', '马上安排！', '立刻去查！', '明白，跟进中'];
+const peerReplies = ['马上看！', '在看在看', '收到！', '来啦！'];
+const pokeReplies = ['叫我？', '在呢！', '有事吩咐？', '随时待命'];
+
+function pick(list, seed) {
+	return list[Math.abs(seed) % list.length];
+}
+
+function formatTokens(n) {
+	if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
+	if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
+	return String(n);
+}
+
+function statusLabel(status) {
+	return {
+		active: '协作中',
+		completed: '本轮已完成 · 可继续',
+		waiting: '等待' + humanName + '指示',
+		terminated: '已终止',
+		offline: '连接中断，正在重试'
+	}[status] || status;
+}
 
 function buildMentionRegex() {
-	const known = [...roster.keys(), '彭总', 'everyone', '全员', '所有人']
+	const known = [...roster.keys(), humanName, '彭总', 'everyone', '全员', '所有人']
+		.filter((v, i, arr) => v && arr.indexOf(v) === i)
 		.sort((a, b) => b.length - a.length)
 		.map(name => name.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&'));
 	return new RegExp('(@(?:' + known.join('|') + '|[A-Za-z][A-Za-z0-9_-]*))', 'g');
+}
+
+function insertMention(name) {
+	if (text.disabled || sending) return;
+	const token = '@' + name + ' ';
+	if (text.value.length - (text.selectionEnd - text.selectionStart) + token.length > text.maxLength) return;
+	text.setRangeText(token, text.selectionStart, text.selectionEnd, 'end');
+	text.focus();
+	updateSend();
+}
+
+function reactMember(name, kind, message, tone = '', durationMs = 4200) {
+	const item = roster.get(name);
+	if (!item || item.member?.state === 'killed') return;
+	const { faceEl, bubble } = item;
+	clearTimeout(item.reactTimer);
+	clearTimeout(item.bubbleTimer);
+	delete faceEl.dataset.react;
+	void faceEl.offsetWidth;
+	faceEl.dataset.react = kind;
+	item.reactTimer = setTimeout(() => { delete faceEl.dataset.react; }, 2200);
+	if (message) {
+		bubble.textContent = message;
+		bubble.dataset.tone = tone;
+		bubble.classList.add('show');
+		item.bubbleTimer = setTimeout(() => bubble.classList.remove('show'), durationMs);
+	}
+}
+
+function spotlightMember(name, message) {
+	const item = roster.get(name);
+	if (!item) return;
+	clearTimeout(item.spotTimer);
+	item.button.classList.add('spotlight');
+	item.button.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+	item.spotTimer = setTimeout(() => item.button.classList.remove('spotlight'), 1800);
+	reactMember(name, 'poked', message || pick(pokeReplies, Date.now()), 'accent', 2600);
+}
+
+function handleEntryReactions(entry) {
+	const { seq, author, kind, text: body, mentions } = entry;
+	if (author === humanName || author === 'Human') {
+		const targets = mentions?.length ? mentions : [...roster.keys()].filter(n => roster.get(n)?.member?.state !== 'killed');
+		targets.forEach((name, idx) => {
+			setTimeout(() => {
+				const reply = mentions?.length ? ('收到' + humanName + '！') : pick(bossReplies, seq + idx);
+				reactMember(name, 'pinged', reply, 'accent');
+			}, idx * 90);
+		});
+		return;
+	}
+	if (kind === 'claim' && roster.has(author)) {
+		const parts = body.split(String.fromCharCode(96));
+		const shortKey = parts.length >= 3 ? parts[1].slice(0, 18) : '';
+		if (body.startsWith('认领')) {
+			reactMember(author, 'claimed', shortKey ? ('认领 ' + shortKey) : '已认领任务', 'accent');
+		} else {
+			reactMember(author, 'talking', shortKey ? ('释放 ' + shortKey) : '已交接', '');
+		}
+		return;
+	}
+	if (kind === 'message' && roster.has(author)) {
+		if (body.includes('刚刚会话出了点异常')) {
+			reactMember(author, 'oops', '刚刚卡了一下...', 'warn', 5000);
+			return;
+		}
+		if (mentions?.length) {
+			reactMember(author, 'talking', '呼叫 @' + mentions[0], '', 3200);
+			mentions.forEach((target, idx) => {
+				setTimeout(() => {
+					const reply = idx === 0 ? ('收到 @' + author) : pick(peerReplies, seq + idx);
+					reactMember(target, 'pinged', reply, 'accent');
+				}, 140 + idx * 110);
+			});
+		} else {
+			reactMember(author, 'talking', '同步了进展', '', 2800);
+		}
+		return;
+	}
+	if (kind === 'lifecycle') {
+		if (body.includes('joined via') && mentions?.length) {
+			reactMember(mentions[0], 'spawned', '前来报到！', 'violet');
+		} else if (body.includes('sleep timer elapsed') && mentions?.length) {
+			reactMember(mentions[0], 'awake', '睡醒继续干！', 'violet');
+		} else if (body.includes('Team completed this round')) {
+			const living = [...roster.keys()].filter(n => roster.get(n)?.member?.state !== 'killed');
+			living.forEach((name, idx) => {
+				setTimeout(() => reactMember(name, 'celebrate', '收工大吉！', 'accent', 5500), idx * 110);
+			});
+		}
+		return;
+	}
+	if (kind === 'consensus') {
+		if (/^Proposal #\d+ \((?:decision|complete)\) by /.test(body)) {
+			const living = [...roster.keys()].filter(n => roster.get(n)?.member?.state !== 'killed');
+			living.forEach((name, idx) => {
+				setTimeout(() => reactMember(name, 'pinged', '来复核了', 'violet', 3600), idx * 90);
+			});
+			return;
+		}
+		const votedMatch = /^Proposal #\d+, round \d+: (.+?) voted/.exec(body);
+		if (votedMatch && roster.has(votedMatch[1])) {
+			reactMember(votedMatch[1], 'voted-yes', '已投一票', 'accent', 3200);
+			return;
+		}
+		for (const line of body.split('\n')) {
+			const voteLine = /^([^:\n]+): (yes|no) - /.exec(line);
+			if (!voteLine || !roster.has(voteLine[1])) continue;
+			if (voteLine[2] === 'yes') reactMember(voteLine[1], 'voted-yes', '核验通过', 'accent', 4200);
+			else reactMember(voteLine[1], 'voted-no', '发现问题！', 'warn', 5000);
+		}
+	}
 }
 
 function element(tag, className, content) {
@@ -430,7 +660,17 @@ function renderTokens(parent, tokens) {
 					continue;
 				}
 				for (const [index, part] of token.text.split(mentionRegex).entries()) {
-					parent.append(index % 2 ? element('mark', '', part) : part);
+					if (index % 2) {
+						const chip = element('mark', 'mention-chip', part);
+						const targetName = part.slice(1);
+						if (roster.has(targetName)) {
+							chip.title = '点击查看 ' + targetName + ' 的反应';
+							chip.onclick = () => spotlightMember(targetName);
+						}
+						parent.append(chip);
+					} else {
+						parent.append(part);
+					}
 				}
 				continue;
 			case 'escape': case 'html': case 'image':
@@ -521,6 +761,14 @@ function showMember(name) {
 	}
 	if (member.activity) fact('动态', member.activity);
 	if (member.wakeAt) fact('唤醒时间', new Date(member.wakeAt).toLocaleString('zh-CN'));
+	if (member.model) fact('模型', member.model + (member.thinkingLevel && member.thinkingLevel !== 'off' ? ' (' + member.thinkingLevel + ')' : ''));
+	const owned = currentClaims.filter(c => c.owner === name).map(c => c.key);
+	if (owned.length) fact('当前认领', owned.join('、'));
+	if (member.usage) {
+		const totalTok = (member.usage.inputTokens || 0) + (member.usage.outputTokens || 0);
+		const costStr = member.usage.cost ? (' · $' + member.usage.cost.toFixed(4)) : '';
+		fact('用量', member.usage.turns + ' 轮 · ' + formatTokens(totalTok) + ' tokens' + costStr);
+	}
 	fact('来源', member.parent ? '@' + member.parent : '初始成员');
 	fact('子成员', member.children);
 	fact('白板已读至', '#' + member.offset);
@@ -537,11 +785,49 @@ $('only').onclick = () => {
 	filterEntries();
 };
 $('mention').onclick = () => {
+	const name = $('name').textContent;
 	detail.close();
-	text.setRangeText($('mention').textContent + ' ', text.selectionStart, text.selectionEnd, 'end');
-	text.focus();
-	updateSend();
+	insertMention(name);
+	reactMember(name, 'poked', pick(pokeReplies, Date.now()), 'accent', 2600);
 };
+
+function updateClaims(claims) {
+	currentClaims = claims || [];
+	const panel = $('claims-panel');
+	panel.hidden = currentClaims.length === 0;
+	$('claims-count').textContent = currentClaims.length;
+	const list = $('claims');
+	list.replaceChildren();
+	for (const claim of currentClaims) {
+		const row = element('button', 'claim-item');
+		row.type = 'button';
+		row.title = claim.note ? (claim.key + ' — ' + claim.note) : claim.key;
+		row.append(element('code', '', claim.key), element('span', 'claim-owner', '@' + claim.owner));
+		row.onclick = () => spotlightMember(claim.owner, '负责 ' + claim.key.slice(0, 14));
+		list.append(row);
+	}
+}
+
+function updateUsage(usage) {
+	const el = $('usage');
+	if (!usage) { el.hidden = true; return; }
+	const totalTok = (usage.inputTokens || 0) + (usage.outputTokens || 0);
+	const budget = usage.maxTurnsPerRound > 0 ? ('/' + usage.maxTurnsPerRound) : '';
+	el.textContent = '轮次 ' + usage.roundTurns + budget + ' · ' + formatTokens(totalTok) + ' tok';
+	const costText = usage.cost ? (' · 约 $' + usage.cost.toFixed(4)) : '';
+	el.title = '累计 ' + usage.turns + ' 轮 · 输入 ' + formatTokens(usage.inputTokens || 0) + ' / 输出 ' + formatTokens(usage.outputTokens || 0) + costText;
+	el.hidden = false;
+}
+
+function updateCountdown() {
+	const el = $('countdown');
+	if (!currentProposal?.deadlineAt) { el.textContent = ''; return; }
+	const left = Math.max(0, Math.ceil((currentProposal.deadlineAt - Date.now()) / 1000));
+	const mm = Math.floor(left / 60);
+	const ss = String(left % 60).padStart(2, '0');
+	el.textContent = (currentProposal.extended ? '审校中已顺延 · ' : '本轮剩余 ') + mm + ':' + ss;
+}
+setInterval(updateCountdown, 1000);
 
 function updateRoster(members) {
 	let changed = false;
@@ -550,21 +836,37 @@ function updateRoster(members) {
 		if (!roster.has(name)) {
 			changed = true;
 			const look = roster.size % 6;
+			const wrap = element('div', 'member-wrap');
 			const button = element('button', 'row member');
+			button.type = 'button';
+			const faceEl = face(look);
 			const label = element('span', '');
 			label.append(element('strong', '', name), element('small', ''));
-			button.append(face(look), label, element('span', 'state'));
+			const stateEl = element('span', 'state');
+			button.append(faceEl, label, stateEl);
 			button.onclick = () => showMember(name);
-			roster.set(name, { look, button });
+			const quickAt = element('button', 'quick-at', '@');
+			quickAt.type = 'button';
+			quickAt.title = '快速 @' + name;
+			quickAt.setAttribute('aria-label', '快速 @' + name);
+			quickAt.onclick = () => {
+				insertMention(name);
+				reactMember(name, 'poked', pick(pokeReplies, Date.now()), 'accent', 2600);
+			};
+			const bubble = element('div', 'bubble');
+			bubble.setAttribute('aria-hidden', 'true');
+			wrap.append(button, quickAt, bubble);
+			roster.set(name, { look, wrap, button, faceEl, stateEl, quickAt, bubble });
 			authorFilter.add(new Option(name, name));
 		}
 		const item = roster.get(name);
-		const { button } = item;
+		const { wrap, button, stateEl, quickAt } = item;
 		const group = state === 'killed' ? $('departed') : $('members');
-		if (button.parentNode !== group) group.append(button);
+		if (wrap.parentNode !== group) group.append(wrap);
 		if (item.member?.state !== state) {
 			button.dataset.state = state;
-			button.lastChild.textContent = states[state];
+			stateEl.textContent = states[state];
+			quickAt.hidden = state === 'killed';
 		}
 		if (item.member?.activity !== activity) button.querySelector('small').textContent = activity || '';
 		item.member = member;
@@ -577,11 +879,14 @@ function updateRoster(members) {
 	if (detail.open) showMember($('name').textContent);
 }
 
-function appendEntry({ seq, author, text, time }) {
-	const row = element('article', author === '彭总' || author === 'Human' ? 'human' : author === 'System' ? 'system' : '');
+function appendEntry(entry) {
+	const { seq, author, kind, text: body, time } = entry;
+	const isHuman = author === humanName || author === '彭总' || author === 'Human';
+	const cls = isHuman ? 'human' : author === 'System' ? 'system' : kind === 'claim' ? 'claim-entry' : '';
+	const row = element('article', cls);
 	const authorInfo = roster.get(author);
 	const icon = authorInfo ? face(authorInfo.look) : element('span', 'initial', author[0]);
-	const body = element('div', '');
+	const bodyEl = element('div', '');
 	const heading = element('div', 'row');
 	const date = new Date(time);
 	const timestamp = element('time', '', clock.format(date));
@@ -589,14 +894,15 @@ function appendEntry({ seq, author, text, time }) {
 	timestamp.title = date.toLocaleString('zh-CN');
 	heading.append(element('strong', '', author), timestamp, element('span', 'count', '#' + seq));
 	const message = element('div', 'md');
-	markdown(message, text);
-	body.append(heading, message);
-	row.append(icon, body);
+	markdown(message, body);
+	bodyEl.append(heading, message);
+	row.append(icon, bodyEl);
 	row.dataset.author = author;
-	row.dataset.search = (heading.textContent + ' ' + text).toLowerCase();
+	row.dataset.search = (heading.textContent + ' ' + body).toLowerCase();
 	applyFilter(row);
 	log.append(row);
 	lastSeq = seq;
+	if (hydrated) handleEntryReactions(entry);
 }
 
 function applyFilter(row) {
@@ -685,40 +991,109 @@ function updateSend() {
 }
 
 function setStatus(status) {
-	if ($('status').dataset.status === status) return;
+	const label = statusLabel(status);
+	if ($('status').dataset.status === status && $('status').textContent === label) return;
 	$('status').dataset.status = status;
-	$('status').textContent = statuses[status];
+	$('status').textContent = label;
 	text.disabled = status === 'terminated' || status === 'offline';
 	$('hint').hidden = text.disabled;
-	text.placeholder = text.disabled ? statuses[status] : status === 'active' ? '写消息，支持 Markdown 和 @ 提及' : '发送消息，唤醒原团队继续协作';
+	$('stop').hidden = status === 'terminated' || status === 'offline';
+	text.placeholder = text.disabled ? label : status === 'active' ? '写消息，支持 Markdown 和 @ 提及' : '发送消息，唤醒原团队继续协作';
 	updateSend();
 }
 
+function updateTargetedUi() {
+	const btn = $('targeted');
+	btn.setAttribute('aria-pressed', String(targetedMode));
+	btn.textContent = targetedMode ? '仅唤醒 @' : '全员唤醒';
+	$('hint-text').textContent = targetedMode ? '只唤醒被 @ 成员（未 @ 时默认全员）' : '消息会通知全员';
+}
+$('targeted').onclick = () => {
+	targetedMode = !targetedMode;
+	updateTargetedUi();
+};
+
+const stopBtn = $('stop');
+stopBtn.onclick = async () => {
+	if (stopBtn.dataset.confirm !== 'true') {
+		stopBtn.dataset.confirm = 'true';
+		stopBtn.textContent = '确认停止？';
+		clearTimeout(stopConfirmTimer);
+		stopConfirmTimer = setTimeout(() => {
+			delete stopBtn.dataset.confirm;
+			stopBtn.textContent = '停止团队';
+		}, 3500);
+		return;
+	}
+	clearTimeout(stopConfirmTimer);
+	stopBtn.disabled = true;
+	stopBtn.textContent = '正在停止…';
+	try {
+		const res = await fetch('stop', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: '{}',
+			signal: AbortSignal.timeout(10000)
+		});
+		if (!res.ok && res.status !== 409) throw new Error('HTTP ' + res.status);
+		schedulePoll(0);
+	} catch (error) {
+		$('error').textContent = '停止失败：' + error.message;
+		$('error').hidden = false;
+	} finally {
+		delete stopBtn.dataset.confirm;
+		stopBtn.disabled = false;
+		stopBtn.textContent = '停止团队';
+	}
+};
+
+let sseConnected = false;
+function schedulePoll(delayMs) {
+	clearTimeout(pollTimer);
+	pollTimer = setTimeout(poll, delayMs);
+}
+
 async function poll() {
+	if (pollInFlight) { pollQueued = true; return; }
+	pollInFlight = true;
 	let more = false;
 	try {
 		const response = await fetch('state?after=' + lastSeq, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
 		if (!response.ok) throw new Error(response.statusText);
-		const { goal, status, members, proposal, entries, latest } = await response.json();
+		const { goal, humanAuthor: boss, status, members, claims, proposal, usage, entries, latest } = await response.json();
+		if (boss && boss !== humanName) {
+			humanName = boss;
+			if (authorFilter.options[1]) {
+				authorFilter.options[1].value = boss;
+				authorFilter.options[1].textContent = boss;
+			}
+			mentionRegex = buildMentionRegex();
+		}
 		const follow = atBottom();
 		setStatus(status);
 		updateRoster(members);
+		updateClaims(claims);
+		updateUsage(usage);
 		if (currentGoal !== goal) {
 			markdown($('goal'), goal);
 			currentGoal = goal;
 		}
+		currentProposal = proposal;
 		$('proposal').hidden = !proposal;
 		if (proposal) {
 			const kind = proposal.kind === 'complete' ? '完成确认' : '决策提案';
-			$('vote').textContent = kind + ' #' + proposal.id + ' · 第 ' + proposal.round + ' 轮 · ' + proposal.voted.length + '/' + proposal.total + ' 已投票';
+			const by = proposal.author ? (' · @' + proposal.author + ' 发起') : '';
+			$('vote').textContent = kind + ' #' + proposal.id + by + ' · 第 ' + proposal.round + ' 轮 · ' + proposal.voted.length + '/' + proposal.total + ' 已投票';
 			if (currentQuestion !== proposal.text) {
 				markdown($('question'), proposal.text);
 				currentQuestion = proposal.text;
 			}
-			$('voters').textContent = proposal.voted.join('、');
+			$('voters').textContent = proposal.voted.length ? ('已投票：' + proposal.voted.join('、')) : '等待成员独立核验并投票…';
+			updateCountdown();
 		}
 		const previous = lastMatch;
 		for (const entry of entries) appendEntry(entry);
+		if (!hydrated && lastSeq >= latest) hydrated = true;
 		updateCount();
 		if (single) {
 			if (previous !== lastMatch) log.scrollTop = 0;
@@ -726,9 +1101,19 @@ async function poll() {
 		more = entries.length && lastSeq < latest;
 	} catch {
 		setStatus('offline');
+	} finally {
+		pollInFlight = false;
+		const next = more || pollQueued ? 0 : (sseConnected ? 4500 : 1500);
+		pollQueued = false;
+		schedulePoll(next);
 	}
-	// Drain the backlog without overlapping requests or skipping a partial page.
-	setTimeout(poll, more ? 0 : 1500);
+}
+
+if (typeof EventSource === 'function') {
+	const events = new EventSource('events');
+	events.addEventListener('open', () => { sseConnected = true; });
+	events.addEventListener('update', () => { schedulePoll(0); });
+	events.addEventListener('error', () => { sseConnected = false; });
 }
 
 text.oninput = updateSend;
@@ -748,7 +1133,7 @@ $('form').onsubmit = async event => {
 	try {
 		const response = await fetch('message', {
 			method: 'POST', headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ text: text.value.trim() }), signal: AbortSignal.timeout(15000)
+			body: JSON.stringify({ text: text.value.trim(), targeted: targetedMode }), signal: AbortSignal.timeout(15000)
 		});
 		if (!response.ok) throw new Error('HTTP ' + response.status + ' ' + response.statusText);
 		text.value = '';

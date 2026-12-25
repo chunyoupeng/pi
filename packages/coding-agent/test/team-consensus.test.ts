@@ -23,12 +23,14 @@ describe("Living Majority", () => {
 		expect(pending).toEqual({ kind: "pending", text: "Proposal #4, round 1: Atlas voted (2/3).", complete: false });
 		expect(consensus.proposal).toEqual({
 			id: 4,
+			author: "Atlas",
 			kind: "decision",
 			text: "Use A",
 			round: 1,
 			voted: ["Nova", "Atlas"],
 			total: 3,
 		});
+		expect(consensus.pendingVoters).toEqual(["Echo"]);
 		const result = consensus.vote(4, 1, "Echo", true, "Cheaper");
 		expect(result).toMatchObject({ kind: "approved", complete: false });
 		for (const reason of ["Tested", "Faster", "Cheaper"]) expect(result.text).toContain(reason);
@@ -110,5 +112,30 @@ describe("Living Majority", () => {
 		expect(() => consensus.vote(1, 1, "Atlas", false, " ")).toThrow();
 		expect(consensus.proposal?.voted).toEqual(["Nova"]);
 		expect(consensus.expire().text).toContain("Original");
+	});
+
+	it("blocks completion on an evidence-backed veto in round 2 while keeping decisions majority-based", () => {
+		const consensus = new Consensus();
+		consensus.propose(1, "Atlas", "complete", "Ship release", roster);
+		consensus.vote(1, 1, "Atlas", true, "Looks good", "tsc clean");
+		consensus.vote(1, 1, "Echo", true, "Verified", "build ok");
+		const round2 = consensus.vote(1, 1, "Nova", false, "Tests fail", "vitest: 2 failed");
+		expect(round2.kind).toBe("round");
+		expect(round2.text).toContain("[evidence: vitest: 2 failed]");
+
+		consensus.vote(1, 2, "Atlas", true, "Still looks fine", "tsc clean");
+		consensus.vote(1, 2, "Echo", true, "Ship it", "build ok");
+		const blocked = consensus.vote(1, 2, "Nova", false, "Still failing", "vitest: 2 failed");
+		expect(blocked).toMatchObject({ kind: "rejected", complete: false });
+		expect(blocked.text).toContain("Blocked by evidence-backed veto from Nova");
+
+		consensus.propose(2, "Atlas", "decision", "Use SQLite", roster);
+		consensus.vote(2, 1, "Atlas", true, "Simple");
+		consensus.vote(2, 1, "Echo", true, "Fast");
+		consensus.vote(2, 1, "Nova", false, "Prefer Postgres", "bench: 2x writes");
+		consensus.vote(2, 2, "Atlas", true, "Enough for local");
+		consensus.vote(2, 2, "Echo", true, "Agreed");
+		const approved = consensus.vote(2, 2, "Nova", false, "Prefer Postgres", "bench: 2x writes");
+		expect(approved).toMatchObject({ kind: "approved", complete: false });
 	});
 });

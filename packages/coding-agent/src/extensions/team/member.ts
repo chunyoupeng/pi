@@ -1,33 +1,97 @@
 import { join } from "node:path";
-import { Agent } from "@earendil-works/pi-agent-core";
+import { Agent, type ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { AgentSession, markRuntimeStreamFunction } from "../../core/agent-session.ts";
 import { createExtensionRuntime } from "../../core/extensions/loader.ts";
 import type { ExtensionCommandContext } from "../../core/extensions/types.ts";
 import { convertToLlm } from "../../core/messages.ts";
+import type { ModelRegistry } from "../../core/model-registry.ts";
 import { SessionManager } from "../../core/session-manager.ts";
 import { type Settings, SettingsManager } from "../../core/settings-manager.ts";
 import type { Team } from "../../core/team/team.ts";
 import { allToolNames } from "../../core/tools/index.ts";
 import { constitution, teamTool } from "./tool.ts";
 
+const thinkingLevels = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
+
+interface ResolvedPeerModel {
+	model: Model<Api>;
+	thinkingLevel: ThinkingLevel;
+}
+
+function findModelBySpec(spec: string, modelRegistry: ModelRegistry): Model<Api> | undefined {
+	const slash = spec.indexOf("/");
+	if (slash !== -1) {
+		const exact = modelRegistry.find(spec.slice(0, slash), spec.slice(slash + 1));
+		if (exact) return exact;
+	}
+	const lower = spec.toLowerCase();
+	const candidates = [...modelRegistry.getAvailable(), ...modelRegistry.getAll()];
+	return (
+		candidates.find((m) => m.id.toLowerCase() === lower || `${m.provider}/${m.id}`.toLowerCase() === lower) ??
+		candidates.find((m) => m.name.toLowerCase() === lower)
+	);
+}
+
+function resolveModelPool(
+	specs: readonly string[] | undefined,
+	modelRegistry: ModelRegistry,
+	fallbackModel: Model<Api>,
+	fallbackThinking: ThinkingLevel,
+): ResolvedPeerModel[] {
+	if (!specs?.length) return [{ model: fallbackModel, thinkingLevel: fallbackThinking }];
+	const pool: ResolvedPeerModel[] = [];
+	for (const raw of specs) {
+		const trimmed = raw.trim();
+		if (!trimmed) continue;
+		const direct = findModelBySpec(trimmed, modelRegistry);
+		if (direct) {
+			pool.push({ model: direct, thinkingLevel: fallbackThinking });
+			continue;
+		}
+		const colon = trimmed.lastIndexOf(":");
+		if (colon > 0) {
+			const suffix = trimmed.slice(colon + 1).toLowerCase() as ThinkingLevel;
+			if (thinkingLevels.has(suffix)) {
+				const base = trimmed.slice(0, colon).trim();
+				const baseModel = base ? findModelBySpec(base, modelRegistry) : undefined;
+				if (baseModel) pool.push({ model: baseModel, thinkingLevel: suffix });
+			}
+		}
+	}
+	return pool.length ? pool : [{ model: fallbackModel, thinkingLevel: fallbackThinking }];
+}
+
 /** Snapshot the host's model and project context, never its private conversation or other extensions. */
 export function memberFactory(ctx: ExtensionCommandContext, enabled: string[], settings: Settings) {
 	const { cwd, model, modelRegistry, sessionManager } = ctx;
 	if (!model) throw new Error("Select a model before starting Team.");
-	const thinkingLevel = ctx.thinkingLevel ?? "off";
-	const acp = model.api === "antigravity-acp";
+	const defaultThinking = ctx.thinkingLevel ?? "off";
+	const modelPool = resolveModelPool(settings.team?.models, modelRegistry, model, defaultThinking);
 	const options = ctx.getSystemPromptOptions();
 	const tools: string[] = [...allToolNames].filter((name) => enabled.includes(name));
 	tools.push("team");
 	const sessions = sessionManager.getSessionFile()
 		? join(sessionManager.getSessionDir(), "team", sessionManager.getSessionId())
 		: undefined;
+	let created = 0;
+
 	return (name: string, team: Team) => {
+		const assigned = modelPool[created % modelPool.length];
+		created++;
+		const peerModel = assigned.model;
+		const peerThinking = assigned.thinkingLevel;
+		const acp = peerModel.api === "antigravity-acp";
+		team.setMemberProfile(name, {
+			model: `${peerModel.provider}/${peerModel.id}`,
+			thinkingLevel: peerThinking,
+		});
+
 		const history = sessions ? SessionManager.create(cwd, sessions) : SessionManager.inMemory(cwd);
 		const settingsManager = SettingsManager.inMemory(settings);
 		const retry = settingsManager.getProviderRetrySettings();
 		const agent = new Agent({
-			initialState: { model, thinkingLevel },
+			initialState: { model: peerModel, thinkingLevel: peerThinking },
 			maxRetryDelayMs: retry.maxRetryDelayMs,
 			sessionId: history.getSessionId(),
 			convertToLlm,
@@ -35,6 +99,11 @@ export function memberFactory(ctx: ExtensionCommandContext, enabled: string[], s
 				modelRegistry.streamSimple(selected, context, { ...retry, ...streamOptions }),
 		});
 		markRuntimeStreamFunction(agent.streamFunction, modelRegistry.runtime);
+		const promptText = constitution(name, {
+			humanAuthor: team.humanAuthor,
+			founders: team.founders,
+			style: settings.team?.style,
+		});
 		const session = new AgentSession({
 			agent,
 			cwd,
@@ -52,7 +121,7 @@ export function memberFactory(ctx: ExtensionCommandContext, enabled: string[], s
 				getAgentsFiles: () => ({ agentsFiles: options.contextFiles ?? [] }),
 				getSystemPrompt: () => options.customPrompt,
 				getSystemPromptSource: () => undefined,
-				getAppendSystemPrompt: () => [options.appendSystemPrompt ?? "", constitution(name)],
+				getAppendSystemPrompt: () => [options.appendSystemPrompt ?? "", promptText],
 				getAppendSystemPromptSources: () => [],
 				extendResources: () => {},
 				reload: async () => {},
@@ -72,29 +141,46 @@ export function memberFactory(ctx: ExtensionCommandContext, enabled: string[], s
 			else if (event.type === "tool_execution_start") team.activity(name, event.toolName);
 			else if (event.type === "auto_retry_start") team.activity(name, `retry ${event.attempt}/${event.maxAttempts}`);
 			else if (event.type === "tool_execution_end" || event.type === "auto_retry_end") team.activity(name);
+			else if (
+				event.type === "message_end" &&
+				event.message.role === "assistant" &&
+				event.message.stopReason !== "aborted"
+			) {
+				const usage = event.message.usage;
+				team.recordTurn(name, {
+					inputTokens: usage.input + usage.cacheRead + usage.cacheWrite,
+					outputTokens: usage.output,
+					cost: usage.cost.total,
+				});
+			}
 		});
 
 		// Serialize wakes across prompt preflight, compaction and the tail of an aborted round.
 		async function drain(): Promise<void> {
 			busy = true;
-			while (inbox.length) {
-				const text = inbox.shift()!;
+			while (inbox.length || (!cancelled && agent.hasQueuedMessages())) {
+				const text = inbox.shift();
 				cancelled = false;
 				try {
-					// ACP consumes only the pending MCP result on its first request after a sleep.
-					if (acp && agent.state.messages.at(-1)?.role === "toolResult") {
+					if (text !== undefined) {
+						// ACP consumes only the pending MCP result on its first request after a sleep.
+						if (acp && agent.state.messages.at(-1)?.role === "toolResult") {
+							await agent.continue();
+							if (cancelled) continue;
+						}
+						await session.prompt(text, { expandPromptTemplates: false });
+					} else {
 						await agent.continue();
-						if (cancelled) continue;
 					}
-					await session.prompt(text, { expandPromptTemplates: false });
-					if (agent.state.errorMessage) throw new Error("Model request failed");
-				} catch {
+					if (agent.state.errorMessage) throw new Error(agent.state.errorMessage);
+				} catch (error) {
 					if (cancelled) continue;
-					team.post(name, "抱歉彭总，我这边刚刚会话出了点异常，@我一下我就马上重新接上。");
-					if (!inbox.length) team.settled(name, true);
+					const detail = error instanceof Error ? error.message : String(error);
+					team.reportError(name, detail);
+					if (!inbox.length && !agent.hasQueuedMessages()) team.settled(name, true);
 					continue;
 				}
-				if (!cancelled && !inbox.length) team.settled(name);
+				if (!cancelled && !inbox.length && !agent.hasQueuedMessages()) team.settled(name);
 			}
 			busy = false;
 			if (stopped) session.dispose();

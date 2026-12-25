@@ -49,6 +49,7 @@ describe("Team board", () => {
 		team.settled("小王");
 		team.settled("小周");
 		expect(team.snapshot(0).entries.filter((e) => e.kind === "system")).toHaveLength(1);
+		expect(team.snapshot(0).entries.find((e) => e.kind === "system")?.text).not.toContain("@everyone");
 		team.sleep("小王", 10);
 		host.deliver.mockClear();
 		team.human("@小张 new requirement");
@@ -75,6 +76,68 @@ describe("Team board", () => {
 		team.human("Continue");
 		expect(host.deliver).toHaveBeenCalledTimes(1);
 		expect(team.snapshot().status).toBe("active");
+	});
+
+	it("enforces atomic CAS claims and releases them on retire", () => {
+		const { team } = setup();
+		expect(team.claim("小张", "src/auth.ts", "login fix")).toMatchObject({
+			key: "src/auth.ts",
+			owner: "小张",
+			note: "login fix",
+		});
+		expect(() => team.claim("小王", "src/auth.ts")).toThrow(/already claimed by @小张/);
+		expect(() => team.release("小王", "src/auth.ts")).toThrow(/belongs to @小张/);
+		expect(team.snapshot().claims).toHaveLength(1);
+		team.retire("小张");
+		expect(team.snapshot().claims).toHaveLength(0);
+		expect(team.claim("小王", "src/auth.ts").owner).toBe("小王");
+		team.release("小王", "src/auth.ts");
+		expect(team.snapshot().claims).toHaveLength(0);
+	});
+
+	it("supports targeted human wakeups and records mention targets", () => {
+		const { team, host } = setup();
+		host.deliver.mockClear();
+		team.human("@小王 请复核边界条件", { targeted: true });
+		expect(host.deliver.mock.calls.map(([name]) => name)).toEqual(["小王"]);
+		expect(team.snapshot(2).entries[0].mentions).toEqual(["小王"]);
+		host.deliver.mockClear();
+		team.human("没有点名则默认广播", { targeted: true });
+		expect(host.deliver.mock.calls.map(([name]) => name)).toEqual(["小张", "小王", "小周"]);
+	});
+
+	it("tracks usage, pauses on per-round turn budget, and recovers idle checks after peer progress", () => {
+		const host = {
+			create: vi.fn(),
+			deliver: vi.fn(),
+			pause: vi.fn(),
+			stop: vi.fn(),
+			record: vi.fn(),
+			ended: vi.fn(),
+		};
+		const team = new Team("Budget test", host, { maxTurnsPerRound: 3 });
+		team.start();
+		team.reportError("小张", "rate limit");
+		team.settled("小张", true);
+		team.post("小王", "Working on task");
+		team.settled("小王");
+		team.settled("小周");
+		expect(team.snapshot(0).entries.filter((e) => e.kind === "system")).toHaveLength(1);
+
+		expect(team.recordTurn("小王", { inputTokens: 100, outputTokens: 50, cost: 0.01 })).toBe(false);
+		expect(team.recordTurn("小周", { inputTokens: 200, outputTokens: 80, cost: 0.02 })).toBe(false);
+		expect(team.recordTurn("小王", { inputTokens: 150, outputTokens: 40, cost: 0.01 })).toBe(true);
+		expect(team.snapshot().status).toBe("waiting");
+		expect(team.snapshot().usage).toMatchObject({
+			turns: 3,
+			roundTurns: 3,
+			maxTurnsPerRound: 3,
+			inputTokens: 450,
+			outputTokens: 170,
+		});
+		team.human("Continue");
+		expect(team.snapshot().status).toBe("active");
+		expect(team.snapshot().usage.roundTurns).toBe(0);
 	});
 });
 
@@ -147,6 +210,23 @@ describe("Team ballot lifecycle", () => {
 		team.shutdown();
 		expect(host.stop).toHaveBeenCalledTimes(3);
 	});
+
+	it("extends ballot deadline while a non-voted peer is running a tool before expiring", () => {
+		vi.useFakeTimers();
+		const { team } = setup();
+		team.propose("小张", "complete", "Ready");
+		team.vote("小张", 3, 1, true, "Checked");
+		team.vote("小王", 3, 1, true, "Checked");
+		team.activity("小周", "bash");
+		vi.advanceTimersByTime(120000);
+		expect(team.snapshot().proposal).toMatchObject({ id: 3, extended: true });
+		expect(team.snapshot().status).toBe("active");
+		team.activity("小周", undefined);
+		vi.advanceTimersByTime(120000);
+		expect(team.snapshot().proposal).toBeUndefined();
+		expect(team.snapshot().status).toBe("completed");
+		team.shutdown();
+	});
 });
 
 it("only accepts human posts via the private loopback page and same-origin JSON", async () => {
@@ -175,6 +255,37 @@ it("only accepts human posts via the private loopback page and same-origin JSON"
 		expect(team.snapshot().status).toBe("active");
 		team.shutdown();
 		expect((await post(origin, "late")).status).toBe(409);
+	} finally {
+		server.close();
+	}
+});
+
+it("supports SSE updates and same-origin POST stop on the dashboard server", async () => {
+	const { team } = setup();
+	const server = await serveTeam(team);
+	try {
+		const origin = new URL(server.url).origin;
+		const sse = await fetch(`${server.url}events`);
+		expect(sse.status).toBe(200);
+		expect(sse.headers.get("content-type")).toContain("text/event-stream");
+		const reader = sse.body!.getReader();
+		const first = new TextDecoder().decode((await reader.read()).value);
+		expect(first).toContain("event: update");
+		await reader.cancel();
+
+		const badStop = await fetch(`${server.url}stop`, {
+			method: "POST",
+			headers: { origin: "https://example.org", "content-type": "application/json" },
+			body: "{}",
+		});
+		expect(badStop.status).toBe(403);
+		const stop = await fetch(`${server.url}stop`, {
+			method: "POST",
+			headers: { origin, "content-type": "application/json" },
+			body: "{}",
+		});
+		expect(stop.status).toBe(204);
+		expect(team.snapshot().status).toBe("terminated");
 	} finally {
 		server.close();
 	}

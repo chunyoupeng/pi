@@ -1,6 +1,6 @@
-import { Consensus, type Resolution } from "./consensus.ts";
+import { Consensus, type Proposal, type Resolution } from "./consensus.ts";
 
-const names = [
+const defaultNames = [
 	"小张",
 	"小王",
 	"小周",
@@ -22,14 +22,26 @@ const names = [
 	"小唐",
 	"小许",
 ];
-export const founders = names.slice(0, 3);
+export const founders = defaultNames.slice(0, 3);
 export const humanAuthor = "彭总";
 export const messageLimit = 4000;
+export const defaultBallotTimeoutMs = 120000;
+export const defaultMaxTurnsPerRound = 40;
+const maxBallotExtensions = 3;
+const claimKeyLimit = 160;
+const claimNoteLimit = 400;
 
-function isMentioned(text: string, target: string): boolean {
+export function isMentioned(text: string, target: string): boolean {
 	const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const tail = /\w$/.test(target) ? "(?!\\w)" : "";
 	return new RegExp(`(?:^|[^\\w@])@${escaped}${tail}`, "i").test(text);
+}
+
+export interface MemberUsage {
+	turns: number;
+	inputTokens: number;
+	outputTokens: number;
+	cost: number;
 }
 
 export interface Member {
@@ -40,14 +52,25 @@ export interface Member {
 	activity?: string;
 	wakeAt?: number;
 	offset: number;
+	model?: string;
+	thinkingLevel?: string;
+	usage: MemberUsage;
+}
+
+export interface Claim {
+	key: string;
+	owner: string;
+	note?: string;
+	claimedAt: number;
 }
 
 export interface BoardEntry {
 	seq: number;
 	time: number;
 	author: string;
-	kind: "goal" | "message" | "lifecycle" | "consensus" | "system";
+	kind: "goal" | "message" | "claim" | "lifecycle" | "consensus" | "system";
 	text: string;
+	mentions?: string[];
 }
 
 export interface TeamHost {
@@ -57,6 +80,26 @@ export interface TeamHost {
 	stop(name: string): void;
 	record(entry: BoardEntry): void;
 	ended(): void;
+	changed?(): void;
+}
+
+export interface TeamOptions {
+	humanAuthor?: string;
+	names?: readonly string[];
+	ballotTimeoutMs?: number;
+	maxTurnsPerRound?: number;
+}
+
+export interface ProposalSnapshot extends Proposal {
+	voted: string[];
+	total: number;
+	deadlineAt?: number;
+	extended?: boolean;
+}
+
+export interface TeamUsageSnapshot extends MemberUsage {
+	roundTurns: number;
+	maxTurnsPerRound: number;
 }
 
 export function checkedText(value?: string): string {
@@ -65,27 +108,69 @@ export function checkedText(value?: string): string {
 	return text;
 }
 
+function checkedClaimKey(value?: string): string {
+	const key = value?.trim();
+	if (!key || key.length > claimKeyLimit) throw new Error(`Claim key must be 1–${claimKeyLimit} characters.`);
+	return key;
+}
+
+function checkedClaimNote(value?: string): string | undefined {
+	if (value === undefined) return undefined;
+	const note = value.trim();
+	if (!note) return undefined;
+	if (note.length > claimNoteLimit) throw new Error(`Claim note must be at most ${claimNoteLimit} characters.`);
+	return note;
+}
+
+function normalizeNames(names?: readonly string[]): readonly string[] {
+	if (!names?.length) return defaultNames;
+	const unique: string[] = [];
+	for (const raw of names) {
+		const trimmed = raw.trim();
+		if (trimmed && !unique.includes(trimmed)) unique.push(trimmed);
+	}
+	return unique.length >= 3 ? unique : defaultNames;
+}
+
 export class Team {
 	readonly goal: string;
+	readonly humanAuthor: string;
+	readonly rosterNames: readonly string[];
+	readonly founders: readonly string[];
+	private readonly ballotTimeoutMs: number;
+	private readonly maxTurnsPerRound: number;
 	private readonly host: TeamHost;
 	private readonly members = new Map<string, Member>();
+	private readonly claims = new Map<string, Claim>();
 	private readonly entries: BoardEntry[] = [];
 	private readonly consensus = new Consensus();
 	private readonly alarms = new Map<string, NodeJS.Timeout>();
 	private ballotTimer?: NodeJS.Timeout;
+	private ballotDeadlineAt?: number;
+	private ballotExtensions = 0;
+	private roundTurns = 0;
 	private nudged = false;
 	private awaitingAnswer = false;
 	private status: "active" | "waiting" | "completed" | "terminated" = "active";
 
-	constructor(goal: string, host: TeamHost) {
+	constructor(goal: string, host: TeamHost, options?: TeamOptions) {
 		this.goal = checkedText(goal);
 		this.host = host;
+		this.humanAuthor = options?.humanAuthor?.trim() || humanAuthor;
+		this.rosterNames = normalizeNames(options?.names);
+		this.founders = this.rosterNames.slice(0, 3);
+		this.ballotTimeoutMs =
+			options?.ballotTimeoutMs && options.ballotTimeoutMs >= 1000 ? options.ballotTimeoutMs : defaultBallotTimeoutMs;
+		this.maxTurnsPerRound =
+			options?.maxTurnsPerRound !== undefined && options.maxTurnsPerRound >= 0
+				? Math.floor(options.maxTurnsPerRound)
+				: defaultMaxTurnsPerRound;
 	}
 
 	start(): void {
-		for (const name of founders) this.add(name);
-		const goal = this.append(humanAuthor, "goal", this.goal);
-		this.append("System", "lifecycle", `${founders.map((name) => `@${name}`).join(", ")} joined.`);
+		for (const name of this.founders) this.add(name);
+		const goal = this.append(this.humanAuthor, "goal", this.goal);
+		this.append("System", "lifecycle", `${this.founders.map((name) => `@${name}`).join(", ")} joined.`);
 		this.broadcast(goal);
 	}
 
@@ -102,20 +187,65 @@ export class Team {
 		return [...this.members.values()].filter((member) => member.state !== "killed");
 	}
 
+	private emitChange(): void {
+		this.host.changed?.();
+	}
+
 	snapshot(after?: number) {
+		const baseProposal = this.consensus.proposal;
+		const proposal: ProposalSnapshot | undefined = baseProposal
+			? {
+					...baseProposal,
+					deadlineAt: this.ballotDeadlineAt,
+					extended: this.ballotExtensions > 0 ? true : undefined,
+				}
+			: undefined;
+		let turns = 0;
+		let inputTokens = 0;
+		let outputTokens = 0;
+		let cost = 0;
+		for (const member of this.members.values()) {
+			turns += member.usage.turns;
+			inputTokens += member.usage.inputTokens;
+			outputTokens += member.usage.outputTokens;
+			cost += member.usage.cost;
+		}
+		const usage: TeamUsageSnapshot = {
+			turns,
+			roundTurns: this.roundTurns,
+			maxTurnsPerRound: this.maxTurnsPerRound,
+			inputTokens,
+			outputTokens,
+			cost,
+		};
 		return {
 			goal: this.goal,
+			humanAuthor: this.humanAuthor,
 			status: this.status,
 			latest: this.entries.length,
 			members: [...this.members.values()],
+			claims: [...this.claims.values()],
 			entries: after === undefined ? [] : this.entries.slice(after, after + 200),
-			proposal: this.consensus.proposal,
+			proposal,
+			usage,
 		};
 	}
 
 	private add(name: string, parent?: string): void {
-		this.host.create(name);
-		this.members.set(name, { name, parent, children: 0, state: "running", offset: 0 });
+		this.members.set(name, {
+			name,
+			parent,
+			children: 0,
+			state: "running",
+			offset: 0,
+			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cost: 0 },
+		});
+		try {
+			this.host.create(name);
+		} catch (error) {
+			this.members.delete(name);
+			throw error;
+		}
 	}
 
 	private member(name: string): Member {
@@ -124,12 +254,53 @@ export class Team {
 		return member;
 	}
 
-	private append(author: string, kind: BoardEntry["kind"], text: string): BoardEntry {
+	private append(author: string, kind: BoardEntry["kind"], text: string, mentions?: string[]): BoardEntry {
 		if (!this.active) throw new Error("Team has ended.");
-		const entry = { seq: this.entries.length + 1, time: Date.now(), author, kind, text };
+		const entry: BoardEntry = {
+			seq: this.entries.length + 1,
+			time: Date.now(),
+			author,
+			kind,
+			text,
+			...(mentions?.length ? { mentions } : {}),
+		};
 		this.entries.push(entry);
 		this.host.record(entry);
+		this.emitChange();
 		return entry;
+	}
+
+	setMemberProfile(name: string, profile: { model?: string; thinkingLevel?: string }): void {
+		const member = this.members.get(name);
+		if (!member) return;
+		member.model = profile.model;
+		member.thinkingLevel = profile.thinkingLevel;
+		this.emitChange();
+	}
+
+	/** Record one assistant turn's usage and pause the team if the per-round turn budget is exhausted. */
+	recordTurn(name: string, usage?: { inputTokens?: number; outputTokens?: number; cost?: number }): boolean {
+		const member = this.members.get(name);
+		if (!member) return false;
+		member.usage.turns++;
+		if (usage?.inputTokens) member.usage.inputTokens += usage.inputTokens;
+		if (usage?.outputTokens) member.usage.outputTokens += usage.outputTokens;
+		if (usage?.cost) member.usage.cost += usage.cost;
+		this.roundTurns++;
+		this.emitChange();
+		if (this.maxTurnsPerRound > 0 && this.roundTurns >= this.maxTurnsPerRound && this.running) {
+			this.cancelBallot("Round turn budget reached.");
+			this.pauseAll();
+			this.status = "waiting";
+			this.nudged = true;
+			this.append(
+				"System",
+				"lifecycle",
+				`已达到本轮协作上限（${this.roundTurns}/${this.maxTurnsPerRound} 轮），团队已暂停以控制成本。发送消息即可开启新一轮。`,
+			);
+			return true;
+		}
+		return false;
 	}
 
 	/** A queued notification may reach the model after the previous turn requested sleep. */
@@ -137,14 +308,17 @@ export class Team {
 		const member = this.member(name);
 		clearTimeout(this.alarms.get(name));
 		this.alarms.delete(name);
+		const changed = member.state !== "running" || member.wakeAt !== undefined;
 		member.state = "running";
 		member.wakeAt = undefined;
+		if (changed) this.emitChange();
 	}
 
 	private notify(member: Member, entry: BoardEntry): void {
 		this.wake(member.name);
 		// Direct delivery must not skip any older unread board lines.
-		const goal = entry.kind === "lifecycle" && member.offset === 0 ? `${humanAuthor}的初始目标：${this.goal}\n` : "";
+		const goal =
+			entry.kind === "lifecycle" && member.offset === 0 ? `${this.humanAuthor}的初始目标：${this.goal}\n` : "";
 		this.host.deliver(member.name, `${goal}Team board #${entry.seq} · ${entry.author}: ${entry.text}`);
 	}
 
@@ -152,23 +326,101 @@ export class Team {
 		for (const member of this.living) this.notify(member, entry);
 	}
 
-	human(text: string): void {
+	private pauseAll(): void {
+		for (const member of this.living) {
+			clearTimeout(this.alarms.get(member.name));
+			member.wakeAt = undefined;
+			member.activity = undefined;
+			member.state = "idle";
+			this.host.pause(member.name);
+		}
+		this.alarms.clear();
+	}
+
+	human(text: string, options?: { targeted?: boolean }): void {
 		const message = checkedText(text);
 		if (!this.active) throw new Error("Team has ended.");
 		this.status = "active";
 		this.awaitingAnswer = false;
-		this.cancelBallot(`${humanAuthor} input changed the context.`);
+		this.roundTurns = 0;
+		this.cancelBallot(`${this.humanAuthor} input changed the context.`);
 		this.nudged = false;
-		this.broadcast(this.append(humanAuthor, "message", message));
+		const mentioned = this.living.filter((member) => isMentioned(message, member.name));
+		const entry = this.append(
+			this.humanAuthor,
+			"message",
+			message,
+			mentioned.length ? mentioned.map((member) => member.name) : undefined,
+		);
+		if (options?.targeted && mentioned.length > 0) {
+			for (const member of mentioned) this.notify(member, entry);
+		} else {
+			this.broadcast(entry);
+		}
 	}
 
 	post(name: string, text: string): number {
 		this.member(name);
-		const entry = this.append(name, "message", checkedText(text));
-		for (const member of this.living) {
-			if (name !== member.name && isMentioned(entry.text, member.name)) this.notify(member, entry);
-		}
+		const message = checkedText(text);
+		this.nudged = false;
+		const targets = this.living.filter((member) => name !== member.name && isMentioned(message, member.name));
+		const entry = this.append(
+			name,
+			"message",
+			message,
+			targets.length ? targets.map((member) => member.name) : undefined,
+		);
+		for (const member of targets) this.notify(member, entry);
 		return entry.seq;
+	}
+
+	/** Atomically claim a task or file scope key so concurrent peers avoid duplicate work or overlapping edits. */
+	claim(name: string, key: string, note?: string): Claim {
+		this.member(name);
+		const normalizedKey = checkedClaimKey(key);
+		const normalizedNote = checkedClaimNote(note);
+		const existing = this.claims.get(normalizedKey);
+		if (existing && existing.owner !== name) {
+			const owner = this.members.get(existing.owner);
+			if (owner && owner.state !== "killed") {
+				const reason = existing.note ? ` (${existing.note})` : "";
+				throw new Error(`Scope "${normalizedKey}" is already claimed by @${existing.owner}${reason}.`);
+			}
+		}
+		const claim: Claim = {
+			key: normalizedKey,
+			owner: name,
+			...(normalizedNote ? { note: normalizedNote } : {}),
+			claimedAt: Date.now(),
+		};
+		this.claims.set(normalizedKey, claim);
+		this.nudged = false;
+		this.append(name, "claim", `认领 \`${normalizedKey}\`${normalizedNote ? ` — ${normalizedNote}` : ""}`);
+		return claim;
+	}
+
+	release(name: string, key: string): void {
+		this.member(name);
+		const normalizedKey = checkedClaimKey(key);
+		const existing = this.claims.get(normalizedKey);
+		if (!existing) throw new Error(`Scope "${normalizedKey}" is not claimed.`);
+		if (existing.owner !== name) throw new Error(`Scope "${normalizedKey}" belongs to @${existing.owner}.`);
+		this.claims.delete(normalizedKey);
+		this.append(name, "claim", `释放 \`${normalizedKey}\``);
+	}
+
+	/** Safely post a sanitized session error notice without resetting team-wide idle checks. */
+	reportError(name: string, detail?: string): void {
+		if (!this.running) return;
+		const member = this.members.get(name);
+		if (!member || member.state === "killed") return;
+		const summary = detail?.replace(/\s+/g, " ").trim().slice(0, 160);
+		const suffix = summary ? `（${summary}）` : "";
+		this.append(
+			name,
+			"message",
+			`抱歉${this.humanAuthor}，我这边刚刚会话出了点异常${suffix}，@我一下我就马上重新接上。`,
+		);
 	}
 
 	read(name: string, after?: number, query?: string, author?: string) {
@@ -196,10 +448,10 @@ export class Team {
 
 	spawn(name: string): string {
 		const parent = this.member(name);
-		if (parent.children >= 3 || this.living.length >= 8 || this.members.size >= names.length) {
-			throw new Error("Spawn limit: 3 per member, 8 living, 20 total.");
+		if (parent.children >= 3 || this.living.length >= 8 || this.members.size >= this.rosterNames.length) {
+			throw new Error(`Spawn limit: 3 per member, 8 living, ${this.rosterNames.length} total.`);
 		}
-		const child = names[this.members.size];
+		const child = this.rosterNames[this.members.size];
 		this.add(child, name);
 		this.cancelBallot("Membership changed.");
 		parent.children++;
@@ -208,6 +460,7 @@ export class Team {
 			"System",
 			"lifecycle",
 			`@${child} joined via @${name}. Read the board and decide how to help.`,
+			[child],
 		);
 		this.notify(this.member(child), entry);
 		return child;
@@ -215,13 +468,16 @@ export class Team {
 
 	activity(name: string, tool?: string): void {
 		const member = this.members.get(name);
-		if (member?.state === "running") member.activity = tool;
+		if (member?.state === "running" && member.activity !== tool) {
+			member.activity = tool;
+			this.emitChange();
+		}
 	}
 
 	ask(name: string, question: string): void {
 		this.member(name);
 		const text = checkedText(question);
-		if (this.consensus.proposal?.kind === "complete") this.cancelBallot(`Waiting for ${humanAuthor} input.`);
+		if (this.consensus.proposal?.kind === "complete") this.cancelBallot(`Waiting for ${this.humanAuthor} input.`);
 		this.awaitingAnswer = true;
 		this.append(name, "message", text);
 	}
@@ -232,6 +488,7 @@ export class Team {
 		member.state = "idle";
 		member.activity = undefined;
 		if (interrupted) this.nudged = true;
+		this.emitChange();
 		this.checkIdle();
 	}
 
@@ -239,7 +496,7 @@ export class Team {
 		if (!this.running || this.consensus.proposal || !this.living.every((member) => member.state === "idle")) return;
 		if (this.awaitingAnswer || this.nudged) {
 			this.status = "waiting";
-			this.append("System", "lifecycle", `Team is waiting for ${humanAuthor}. Send a message to continue.`);
+			this.append("System", "lifecycle", `Team is waiting for ${this.humanAuthor}. Send a message to continue.`);
 			return;
 		}
 		// Do not turn an idle check into an endless conversation between idle agents.
@@ -248,7 +505,7 @@ export class Team {
 			this.append(
 				"System",
 				"system",
-				`@everyone Check ${humanAuthor}'s full goal. Continue unblocked work. If blocked, report to ${humanAuthor} and idle. Propose completion only if every requested outcome is verified.`,
+				`Check ${this.humanAuthor}'s full goal. Continue unblocked work. If blocked, report to ${this.humanAuthor} and idle. Propose completion only if every requested outcome is verified.`,
 			),
 		);
 	}
@@ -262,9 +519,10 @@ export class Team {
 		this.alarms.set(
 			name,
 			setTimeout(() => {
-				this.notify(member, this.append("System", "lifecycle", `@${name} Your sleep timer elapsed.`));
+				this.notify(member, this.append("System", "lifecycle", `@${name} Your sleep timer elapsed.`, [name]));
 			}, seconds * 1000),
 		);
+		this.emitChange();
 	}
 
 	retire(name: string): void {
@@ -283,6 +541,9 @@ export class Team {
 	private remove(member: Member): void {
 		clearTimeout(this.alarms.get(member.name));
 		this.alarms.delete(member.name);
+		for (const [key, claim] of this.claims) {
+			if (claim.owner === member.name) this.claims.delete(key);
+		}
 		member.state = "killed";
 		member.wakeAt = undefined;
 		member.activity = undefined;
@@ -291,7 +552,8 @@ export class Team {
 
 	propose(name: string, kind: "decision" | "complete", text: string): void {
 		if (kind === "complete" && this.awaitingAnswer)
-			throw new Error(`Waiting for ${humanAuthor} input. Continue unblocked work or idle.`);
+			throw new Error(`Waiting for ${this.humanAuthor} input. Continue unblocked work or idle.`);
+		this.nudged = false;
 		const opening = this.consensus.propose(
 			this.entries.length + 1,
 			name,
@@ -302,16 +564,39 @@ export class Team {
 		this.openRound(this.append("System", "consensus", opening.text));
 	}
 
-	vote(name: string, id: number, round: number, approve: boolean, reason: string): void {
-		this.resolve(this.consensus.vote(id, round, name, approve, checkedText(reason)));
+	vote(name: string, id: number, round: number, approve: boolean, reason: string, evidence?: string): void {
+		const checkedEvidence = evidence !== undefined ? checkedText(evidence) : undefined;
+		this.resolve(this.consensus.vote(id, round, name, approve, checkedText(reason), checkedEvidence));
 	}
 
 	private cancelBallot(reason: string): void {
 		if (this.consensus.proposal) this.resolve(this.consensus.cancel(reason));
 	}
 
+	private scheduleBallotTimer(): void {
+		clearTimeout(this.ballotTimer);
+		this.ballotDeadlineAt = Date.now() + this.ballotTimeoutMs;
+		this.ballotTimer = setTimeout(() => this.onBallotTimeout(), this.ballotTimeoutMs);
+		this.emitChange();
+	}
+
+	private onBallotTimeout(): void {
+		if (!this.consensus.proposal) return;
+		const activeVerifier = this.consensus.pendingVoters.some((name) => {
+			const member = this.members.get(name);
+			return member?.state === "running" && member.activity !== undefined;
+		});
+		if (activeVerifier && this.ballotExtensions < maxBallotExtensions) {
+			this.ballotExtensions++;
+			this.scheduleBallotTimer();
+			return;
+		}
+		this.resolve(this.consensus.expire());
+	}
+
 	private openRound(entry: BoardEntry): void {
-		this.ballotTimer = setTimeout(() => this.resolve(this.consensus.expire()), 120000);
+		this.ballotExtensions = 0;
+		this.scheduleBallotTimer();
 		this.broadcast(entry);
 	}
 
@@ -319,16 +604,12 @@ export class Team {
 		const entry = this.append("System", "consensus", result.text);
 		if (result.kind === "pending") return;
 		clearTimeout(this.ballotTimer);
+		this.ballotTimer = undefined;
+		this.ballotDeadlineAt = undefined;
+		this.ballotExtensions = 0;
 		if (result.complete) {
 			this.status = "completed";
-			for (const member of this.living) {
-				clearTimeout(this.alarms.get(member.name));
-				member.wakeAt = undefined;
-				member.activity = undefined;
-				member.state = "idle";
-				this.host.pause(member.name);
-			}
-			this.alarms.clear();
+			this.pauseAll();
 			this.append(
 				"System",
 				"lifecycle",
@@ -345,8 +626,10 @@ export class Team {
 		if (!this.active) return;
 		this.cancelBallot("Session ended.");
 		for (const member of this.living) this.remove(member);
+		this.claims.clear();
 		this.append("System", "lifecycle", "Team terminated.");
 		this.status = "terminated";
+		this.emitChange();
 		this.host.ended();
 	}
 }

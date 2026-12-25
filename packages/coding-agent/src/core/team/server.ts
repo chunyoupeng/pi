@@ -7,7 +7,19 @@ import type { Team } from "./team.ts";
 export async function serveTeam(team: Team) {
 	const prefix = `/${randomBytes(24).toString("hex")}/`;
 	const page = teamPage();
+	const clients = new Set<ServerResponse>();
 	let host: string;
+	const heartbeat = setInterval(() => {
+		for (const client of clients) client.write(": ping\n\n");
+	}, 25000);
+	heartbeat.unref();
+
+	function notify(): void {
+		if (clients.size === 0) return;
+		const payload = `event: update\ndata: ${JSON.stringify({ latest: team.snapshot().latest })}\n\n`;
+		for (const client of clients) client.write(payload);
+	}
+
 	const server = createServer((req, res) => {
 		res.setHeader("Cache-Control", "no-store");
 		res.setHeader("Referrer-Policy", "no-referrer");
@@ -29,14 +41,25 @@ export async function serveTeam(team: Team) {
 			const after = Number(new URLSearchParams(query).get("after"));
 			if (!Number.isSafeInteger(after) || after < 0) return res.writeHead(400).end();
 			res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(team.snapshot(after)));
+		} else if (req.method === "GET" && path === `${prefix}events`) {
+			res.writeHead(200, {
+				"Content-Type": "text/event-stream; charset=utf-8",
+				Connection: "keep-alive",
+			});
+			res.write(`event: update\ndata: ${JSON.stringify({ latest: team.snapshot().latest })}\n\n`);
+			clients.add(res);
+			req.on("close", () => {
+				clients.delete(res);
+			});
 		} else if (req.method === "POST" && path === `${prefix}message`) {
-			if (
-				req.headers.origin !== `http://${host}` ||
-				req.headers["content-type"]?.split(";")[0] !== "application/json"
-			) {
-				return res.writeHead(403).end();
-			}
+			if (!isSameOriginJson(req, host)) return res.writeHead(403).end();
 			void receive(req, res, team);
+		} else if (req.method === "POST" && path === `${prefix}stop`) {
+			if (!isSameOriginJson(req, host)) return res.writeHead(403).end();
+			if (!team.active) return res.writeHead(409).end();
+			team.shutdown();
+			notify();
+			res.writeHead(204).end();
 		} else {
 			res.writeHead(404).end();
 		}
@@ -51,11 +74,19 @@ export async function serveTeam(team: Team) {
 	host = `127.0.0.1:${address.port}`;
 	return {
 		url: `http://${host}${prefix}`,
+		notify,
 		close() {
+			clearInterval(heartbeat);
+			for (const client of clients) client.end();
+			clients.clear();
 			server.close();
 			server.closeAllConnections();
 		},
 	};
+}
+
+function isSameOriginJson(req: IncomingMessage, host: string): boolean {
+	return req.headers.origin === `http://${host}` && req.headers["content-type"]?.split(";")[0] === "application/json";
 }
 
 async function receive(req: IncomingMessage, res: ServerResponse, team: Team): Promise<void> {
@@ -74,11 +105,12 @@ async function receive(req: IncomingMessage, res: ServerResponse, team: Team): P
 			res.writeHead(400).end();
 			return;
 		}
+		const targeted = "targeted" in data && data.targeted === true;
 		if (!team.active) {
 			res.writeHead(409).end();
 			return;
 		}
-		team.human(data.text);
+		team.human(data.text, { targeted });
 		res.writeHead(204).end();
 	} catch {
 		res.writeHead(400).end();

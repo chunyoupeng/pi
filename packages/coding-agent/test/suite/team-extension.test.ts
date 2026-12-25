@@ -314,4 +314,37 @@ describe("built-in Team", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	it("supports atomic claim/release, targeted /team only wakeups, and dashboard stop", async () => {
+		const { session, setResponses } = await setup();
+		const woken: string[] = [];
+		const route: FauxResponseStep = ({ messages }) => {
+			const systemPrompt = getCurrentSystemPrompt(messages);
+			const name = /你是 @([^\s，,]+)/.exec(systemPrompt)?.[1] ?? "";
+			const last = getMessageText(messages.at(-1));
+			if (messages.at(-1)?.role === "toolResult") return call("sleep", { seconds: 300 });
+			if (last.includes("Targeted ping")) {
+				woken.push(name);
+				return call("sleep", { seconds: 300 });
+			}
+			if (name === "小张") return call("claim", { key: "src/app.ts", text: "refactor" });
+			return call("sleep", { seconds: 300 });
+		};
+		setResponses(Array.from({ length: 12 }, () => route));
+		await session.prompt("/team Claim and ping");
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping }));
+		expect(await state()).toMatchObject({
+			claims: [expect.objectContaining({ key: "src/app.ts", owner: "小张" })],
+		});
+		await session.prompt("/team only @小王 Targeted ping");
+		await vi.waitFor(async () => expect(await state()).toMatchObject({ members: sleeping, latest: 4 }));
+		expect(woken).toEqual(["小王"]);
+		const stopRes = await fetch(`${url}stop`, {
+			method: "POST",
+			headers: { origin: new URL(url).origin, "content-type": "application/json" },
+			body: "{}",
+		});
+		expect(stopRes.status).toBe(204);
+		expect(await state()).toMatchObject({ status: "terminated" });
+	});
 });
