@@ -502,9 +502,55 @@ export const SettingsSchema = Type.Object(
 							description: "Roster names assigned to initial and spawned Team peers.",
 						}),
 					),
+					model: Type.Optional(
+						Type.String({
+							description:
+								"Optional default model spec (with optional :thinkingLevel suffix) for Team peers when models is omitted.",
+						}),
+					),
 					models: Type.Optional(
 						Type.Array(Type.String(), {
 							description: "Optional model specs (with optional :thinkingLevel) rotated across Team peers.",
+						}),
+					),
+					thinkingLevel: Type.Optional(
+						Type.Union(
+							[
+								Type.Literal("off"),
+								Type.Literal("minimal"),
+								Type.Literal("low"),
+								Type.Literal("medium"),
+								Type.Literal("high"),
+								Type.Literal("xhigh"),
+							],
+							{ description: "Optional default thinking level for Team peers." },
+						),
+					),
+					swarmModel: Type.Optional(
+						Type.String({
+							description:
+								"Optional default model spec (with optional :thinkingLevel suffix) for Swarm workers delegated by Team peers.",
+						}),
+					),
+					swarmThinkingLevel: Type.Optional(
+						Type.Union(
+							[
+								Type.Literal("off"),
+								Type.Literal("minimal"),
+								Type.Literal("low"),
+								Type.Literal("medium"),
+								Type.Literal("high"),
+								Type.Literal("xhigh"),
+							],
+							{ description: "Optional default thinking level for Swarm workers delegated by Team peers." },
+						),
+					),
+					maxAgents: Type.Optional(
+						Type.Integer({
+							minimum: 0,
+							maximum: 18,
+							description:
+								"Optional Team-wide Swarm worker limit (0..18). Zero disables Swarm delegation for Team peers.",
 						}),
 					),
 					ballotTimeoutMs: Type.Optional(
@@ -526,6 +572,62 @@ export const SettingsSchema = Type.Object(
 					),
 				},
 				{ description: "Settings for the built-in /team leaderless peer extension." },
+			),
+		),
+		org: Type.Optional(
+			Type.Object(
+				{
+					model: Type.Optional(
+						Type.String({
+							description:
+								"Optional default model spec (with optional :thinkingLevel suffix) for Org Team peers when models is omitted.",
+						}),
+					),
+					models: Type.Optional(
+						Type.Array(Type.String(), {
+							description: "Optional model specs (with optional :thinkingLevel) rotated across Org Team peers.",
+						}),
+					),
+					thinkingLevel: Type.Optional(
+						Type.Union(
+							[
+								Type.Literal("off"),
+								Type.Literal("minimal"),
+								Type.Literal("low"),
+								Type.Literal("medium"),
+								Type.Literal("high"),
+								Type.Literal("xhigh"),
+							],
+							{ description: "Optional default thinking level for Org Team peers." },
+						),
+					),
+					swarmModel: Type.Optional(
+						Type.String({
+							description:
+								"Optional default model spec (with optional :thinkingLevel suffix) for Swarm workers delegated by Org Team peers.",
+						}),
+					),
+					swarmThinkingLevel: Type.Optional(
+						Type.Union(
+							[
+								Type.Literal("off"),
+								Type.Literal("minimal"),
+								Type.Literal("low"),
+								Type.Literal("medium"),
+								Type.Literal("high"),
+								Type.Literal("xhigh"),
+							],
+							{ description: "Optional default thinking level for Swarm workers delegated by Org Team peers." },
+						),
+					),
+					reportMode: Type.Optional(
+						Type.Union([Type.Literal("periodic"), Type.Literal("milestones")], {
+							description:
+								'How background Org Teams report to chat: "periodic" batches routine peer posts every 60s; "milestones" reports only questions, completions, waiting states, and alerts.',
+						}),
+					),
+				},
+				{ description: "Settings for the built-in /org background Team coordinator extension." },
 			),
 		),
 		queueMode: Type.Optional(
@@ -573,6 +675,7 @@ export type FullscreenExitOutput = NonNullable<SettingsInput["fullscreenExitOutp
 export type TuiMode = NonNullable<SettingsInput["tuiMode"]>;
 export type CacheWarmingMode = NonNullable<SettingsInput["cacheWarming"]>;
 export type TeamSettings = NonNullable<SettingsInput["team"]>;
+export type OrgSettings = NonNullable<SettingsInput["org"]>;
 export interface Settings
 	extends Omit<SettingsInput, "queueMode" | "retry" | "showCacheMissNotices" | "skills" | "websockets"> {
 	retry?: RetrySettings;

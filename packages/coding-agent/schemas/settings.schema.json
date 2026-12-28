@@ -816,6 +816,215 @@
       "description": "Lines scrolled per wheel event in fullscreen mode; numeric values are clamped from 1 to 100.",
       "default": "auto"
     },
+    "team": {
+      "type": "object",
+      "properties": {
+        "humanAuthor": {
+          "type": "string",
+          "description": "Display name used for Human posts on the Team board."
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Roster names assigned to initial and spawned Team peers."
+        },
+        "model": {
+          "type": "string",
+          "description": "Optional default model spec (with optional :thinkingLevel suffix) for Team peers when models is omitted."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional model specs (with optional :thinkingLevel) rotated across Team peers."
+        },
+        "thinkingLevel": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "off"
+            },
+            {
+              "type": "string",
+              "const": "minimal"
+            },
+            {
+              "type": "string",
+              "const": "low"
+            },
+            {
+              "type": "string",
+              "const": "medium"
+            },
+            {
+              "type": "string",
+              "const": "high"
+            },
+            {
+              "type": "string",
+              "const": "xhigh"
+            }
+          ],
+          "description": "Optional default thinking level for Team peers."
+        },
+        "swarmModel": {
+          "type": "string",
+          "description": "Optional default model spec (with optional :thinkingLevel suffix) for Swarm workers delegated by Team peers."
+        },
+        "swarmThinkingLevel": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "off"
+            },
+            {
+              "type": "string",
+              "const": "minimal"
+            },
+            {
+              "type": "string",
+              "const": "low"
+            },
+            {
+              "type": "string",
+              "const": "medium"
+            },
+            {
+              "type": "string",
+              "const": "high"
+            },
+            {
+              "type": "string",
+              "const": "xhigh"
+            }
+          ],
+          "description": "Optional default thinking level for Swarm workers delegated by Team peers."
+        },
+        "maxAgents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18,
+          "description": "Optional Team-wide Swarm worker limit (0..18). Zero disables Swarm delegation for Team peers."
+        },
+        "ballotTimeoutMs": {
+          "type": "number",
+          "description": "Base ballot round timeout in milliseconds (auto-extended while tools run)."
+        },
+        "maxTurnsPerRound": {
+          "type": "number",
+          "description": "Optional soft turn limit per human round before pausing Team (default 0: unlimited)."
+        },
+        "style": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "default"
+            },
+            {
+              "type": "string",
+              "const": "strict"
+            }
+          ],
+          "description": "Team peer prompt style: default workplace persona or strict neutral engineering tone."
+        }
+      },
+      "description": "Settings for the built-in /team leaderless peer extension."
+    },
+    "org": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "Optional default model spec (with optional :thinkingLevel suffix) for Org Team peers when models is omitted."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional model specs (with optional :thinkingLevel) rotated across Org Team peers."
+        },
+        "thinkingLevel": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "off"
+            },
+            {
+              "type": "string",
+              "const": "minimal"
+            },
+            {
+              "type": "string",
+              "const": "low"
+            },
+            {
+              "type": "string",
+              "const": "medium"
+            },
+            {
+              "type": "string",
+              "const": "high"
+            },
+            {
+              "type": "string",
+              "const": "xhigh"
+            }
+          ],
+          "description": "Optional default thinking level for Org Team peers."
+        },
+        "swarmModel": {
+          "type": "string",
+          "description": "Optional default model spec (with optional :thinkingLevel suffix) for Swarm workers delegated by Org Team peers."
+        },
+        "swarmThinkingLevel": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "off"
+            },
+            {
+              "type": "string",
+              "const": "minimal"
+            },
+            {
+              "type": "string",
+              "const": "low"
+            },
+            {
+              "type": "string",
+              "const": "medium"
+            },
+            {
+              "type": "string",
+              "const": "high"
+            },
+            {
+              "type": "string",
+              "const": "xhigh"
+            }
+          ],
+          "description": "Optional default thinking level for Swarm workers delegated by Org Team peers."
+        },
+        "reportMode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "periodic"
+            },
+            {
+              "type": "string",
+              "const": "milestones"
+            }
+          ],
+          "description": "How background Org Teams report to chat: \"periodic\" batches routine peer posts every 60s; \"milestones\" reports only questions, completions, waiting states, and alerts."
+        }
+      },
+      "description": "Settings for the built-in /org background Team coordinator extension."
+    },
     "queueMode": {
       "anyOf": [
         {

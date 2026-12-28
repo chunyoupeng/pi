@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added [Org](docs/team.md#org-keep-chatting-while-teams-work) to launch multiple background Teams from chat and assign several agents to each member's single Swarm. The current chat receives progress and alerts, can search public Team and member Swarm boards, intervene or pause and resume work, and confirms replies sent as Human. The secretary leaves delegation to members unless explicitly asked to preassign workers. `/org` shows the live overview.
 - Added `team_start` for handing an agreed brief from chat to [Team](docs/team.md) without a supervising host turn. The dashboard can dismiss a member; past posts by dismissed and retired members retain their author with an “已离职” label.
 - Added [`/team <goal>`](docs/team.md) to start three independent background peers, follow their shared Markdown whiteboard in the terminal or local dashboard, and return to chat with `/team stop`. Members retry transient errors independently. A completion majority pauses the team; an addressed message resumes work with the same sessions.
 - A local `bash` or `powershell` command that changes files in the git work tree shows each changed file with an `Added N lines, removed M lines` summary and its diff under the command, found by comparing `git status` and file contents before and after the command; the first 10 diff lines show until the group is expanded, and the command stays listed in its activity group
@@ -15,6 +16,7 @@
 
 ### Changed
 
+- Subagents, Team members and Swarm workers each run in their own `AgentSession` with role-specific tools. Swarm workers now use session compaction and retries.
 - [Team](docs/team.md) now uses a single shared board with `@all` alerts, per-member visibility and sleep indicators. Plain posts are silent, named mentions are public but alert only their recipients, and `/dm` is private. `index` previews public posts; `inbox` lists unopened reminders. Public reads use byte-bounded pages; path claims cover descendants. The dashboard separates routing details from progress, and session events record delivery, fetches and bounded stall recovery.
 - `workspaceSwitchPolicy` now defaults to `"allow"`: the agent switches directories, through `switch_workspace` or a `cd` in `bash`, without asking; set `"workspace"` to confirm switches outside the launch directory
 - The end-of-turn status shows total elapsed time and generation speed without a separate time-to-first-token value

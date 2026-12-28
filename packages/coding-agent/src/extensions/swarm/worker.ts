@@ -1,16 +1,15 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Agent, type AgentMessage, type AgentTool, type ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { AgentTool, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	type Api,
 	type AssistantMessage,
-	isContextOverflow,
-	isRetryableAssistantError,
+	getCurrentTools,
 	type Model,
 	type RetryPolicy,
-	retryDelayMs,
+	type Usage,
 } from "@earendil-works/pi-ai";
-import { convertToLlm } from "../../core/messages.ts";
+import { createChildSession } from "../../core/child-session.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import {
 	CURRENT_SESSION_VERSION,
@@ -18,8 +17,9 @@ import {
 	type SessionHeader,
 	SessionManager,
 } from "../../core/session-manager.ts";
-import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
-import { createTool, type ToolName } from "../../core/tools/index.ts";
+import type { Settings } from "../../core/settings-manager.ts";
+import type { ToolName } from "../../core/tools/index.ts";
+import { createToolDefinitionFromAgentTool } from "../../core/tools/tool-definition-wrapper.ts";
 import {
 	addUsage,
 	COORDINATOR_NAME,
@@ -34,49 +34,11 @@ import {
 
 const WORKER_CODING_TOOLS: readonly ToolName[] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const MAX_TRANSCRIPT_ITEMS = 80;
-const DEFAULT_WORKER_RETRY_POLICY: RetryPolicy = {
-	enabled: SETTINGS_DEFAULTS.retry.enabled,
-	maxRetries: SETTINGS_DEFAULTS.retry.maxRetries,
-	baseDelayMs: SETTINGS_DEFAULTS.retry.baseDelayMs,
-	maxAgentDelayMs: SETTINGS_DEFAULTS.retry.maxAgentDelayMs,
-};
 
 export interface SwarmWorkerProviderRetryOptions {
 	timeoutMs?: number;
 	maxRetries?: number;
 	maxRetryDelayMs?: number;
-}
-
-class RetrySleepAbortError extends Error {
-	constructor() {
-		super("Retry aborted");
-	}
-}
-
-function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
-	if (ms <= 0) {
-		return signal.aborted ? Promise.reject(new RetrySleepAbortError()) : Promise.resolve();
-	}
-	return new Promise((resolve, reject) => {
-		if (signal.aborted) {
-			reject(new RetrySleepAbortError());
-			return;
-		}
-		const onAbort = () => {
-			clearTimeout(timeout);
-			reject(new RetrySleepAbortError());
-		};
-		const timeout = setTimeout(() => {
-			signal.removeEventListener("abort", onAbort);
-			resolve();
-		}, ms);
-		signal.addEventListener("abort", onAbort, { once: true });
-	});
-}
-
-function isRetryableWorkerError(message: AssistantMessage, contextWindow: number): boolean {
-	if (isContextOverflow(message, contextWindow)) return false;
-	return isRetryableAssistantError(message);
 }
 
 export interface SwarmForkSource {
@@ -89,7 +51,7 @@ export interface SwarmWorkerHandle {
 	readonly sessionFile: string | undefined;
 	isRunning(): boolean;
 	deliver(text: string, options?: { steer?: boolean }): Promise<void>;
-	setModel(model: Model<Api>, thinkingLevel?: ThinkingLevel): void;
+	setModel(model: Model<Api>, thinkingLevel?: ThinkingLevel): Promise<void> | void;
 	abort(): void;
 	dispose(): void;
 	getTranscript(): readonly SwarmTranscriptItem[];
@@ -112,6 +74,11 @@ export interface SwarmWorkerFactoryInput {
 	forkSource?: SwarmForkSource;
 	initialUsage?: SwarmMemberUsage;
 	swarmTools: AgentTool[];
+	/** Public Team brief, never the owner's private conversation. */
+	teamGoal?: string;
+	/** Restrict the worker's built-in tools to those enabled by its owner. */
+	codingTools?: readonly string[];
+	settings?: Settings;
 	maxTurnsPerWakeup?: number;
 	retryPolicy?: RetryPolicy;
 	providerRetry?: SwarmWorkerProviderRetryOptions;
@@ -122,13 +89,7 @@ export interface SwarmWorkerFactoryInput {
 
 export type SwarmWorkerFactory = (input: SwarmWorkerFactoryInput) => Promise<SwarmWorkerHandle> | SwarmWorkerHandle;
 
-function buildWorkerSystemPrompt(input: {
-	name: string;
-	addedBy: string;
-	cwd: string;
-	workspace: SwarmWorkspaceMode;
-	gitBranch?: string;
-}): string {
+function buildWorkerSystemPrompt(input: SwarmWorkerFactoryInput): string {
 	const lines = [
 		`You are swarm worker "@${input.name}" in a multi-agent Pi swarm.`,
 		`You were added by @${input.addedBy}.`,
@@ -141,7 +102,15 @@ function buildWorkerSystemPrompt(input: {
 			input.addedBy +
 			"`, or `@all`).",
 		'- Use `board` (`action: "read"`) if you need to review earlier board history.',
-		"- Use `swarm` to check `status`, list `models`, add helpers (`add`), switch your or your helpers' `model`, or `kill` helpers you added.",
+	];
+	if (input.teamGoal)
+		lines.push("", "Respect the Team goal and constraints below. Work only on your assigned slice:", input.teamGoal);
+	if (input.swarmTools.some((tool) => tool.name === "swarm")) {
+		lines.push(
+			"- Use `swarm` to check `status`, list `models`, add helpers (`add`), switch your or your helpers' `model`, or `kill` helpers you added.",
+		);
+	}
+	lines.push(
 		"",
 		"Working rules:",
 		'- When you finish your assigned task or hit a blocker, post a concise summary with `board` (`action: "post"`) mentioning @' +
@@ -150,7 +119,7 @@ function buildWorkerSystemPrompt(input: {
 			", then end your turn so you return to the idle `waiting` state.",
 		"- Never post empty acknowledgements, thank-yous, or 'got it' replies.",
 		"- Verify your edits by running relevant checks/tests before declaring completion.",
-	];
+	);
 	if (input.workspace === "share" || input.workspace === "branch") {
 		lines.push(
 			`- Because you work in an isolated ${input.workspace} workspace on branch '${input.gitBranch ?? "HEAD"}', commit your verified changes on that branch and include the branch name and verification output in your board update so @${COORDINATOR_NAME} can review and land your work before killing this worker.`,
@@ -305,39 +274,17 @@ function initWorkerSessionManager(input: SwarmWorkerFactoryInput): SessionManage
 
 export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorkerHandle {
 	const sessionManager = initWorkerSessionManager(input);
-	const restored = sessionManager.buildSessionContext();
-	const systemPrompt = buildWorkerSystemPrompt({
-		name: input.name,
-		addedBy: input.addedBy,
-		cwd: input.cwd,
-		workspace: input.workspace,
-		gitBranch: input.gitBranch,
-	});
-
-	const tools: AgentTool[] = [
-		...WORKER_CODING_TOOLS.map((toolName) => createTool(toolName, input.cwd)),
-		...input.swarmTools,
-	];
-
-	const restoredMessages: AgentMessage[] = restored.messages.filter((m) => m.role !== "system");
 	const maxTurns = input.maxTurnsPerWakeup ?? DEFAULT_MAX_TURNS_PER_WAKEUP;
-	const retryPolicy: RetryPolicy = input.retryPolicy ?? DEFAULT_WORKER_RETRY_POLICY;
-	const providerRetry = input.providerRetry;
-
 	let turnsThisWakeup = 0;
 	let hitMaxTurns = false;
 	let wasAborted = false;
-	let lastAssistantText: string | undefined;
-	let usage: SwarmMemberUsage = input.initialUsage ? { ...input.initialUsage } : createEmptyUsage();
-	let currentActivity: string | undefined;
-	let disposed = false;
-	let lastRunError: string | undefined;
-	const runState: { lastAssistantMessage: AssistantMessage | undefined } = { lastAssistantMessage: undefined };
-	let retryAttempt = 0;
 	let wakeupActive = false;
-	let activeWakeupId = 0;
-	let retryAbortController: AbortController | undefined;
-	const entryIdsByMessage = new WeakMap<AgentMessage, string>();
+	const afterAbort: string[] = [];
+	let disposed = false;
+	let lastAssistantText: string | undefined;
+	let lastRunError: string | undefined;
+	let usage = input.initialUsage ? { ...input.initialUsage } : createEmptyUsage();
+	let currentActivity: string | undefined;
 	const transcript: SwarmTranscriptItem[] = [];
 
 	const pushTranscript = (kind: SwarmTranscriptItem["kind"], summary: string): void => {
@@ -355,318 +302,196 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 		input.onActivityChange(next);
 	};
 
-	const agent = new Agent({
-		initialState: {
-			systemPrompt,
-			model: input.model,
-			thinkingLevel: input.thinkingLevel,
-			tools,
-			messages: restoredMessages,
+	function recordUsage(delta: Usage, turns: number): void {
+		usage = addUsage(usage, {
+			turns,
+			input: delta.input,
+			output: delta.output,
+			cacheRead: delta.cacheRead,
+			cacheWrite: delta.cacheWrite,
+			cost: delta.cost.total,
+		});
+		input.onUsageChange(usage);
+	}
+
+	const session = createChildSession({
+		cwd: input.cwd,
+		model: input.model,
+		thinkingLevel: input.thinkingLevel,
+		modelRegistry: input.modelRegistry,
+		sessionManager,
+		settings: {
+			...input.settings,
+			retry: {
+				...input.settings?.retry,
+				...input.retryPolicy,
+				provider: input.providerRetry ?? input.settings?.retry?.provider,
+			},
 		},
-		convertToLlm,
-		sessionId: sessionManager.getSessionId(),
-		maxRetryDelayMs: providerRetry?.maxRetryDelayMs,
-		streamFn: (model, context, streamOptions) =>
-			input.modelRegistry.streamSimple(model, context, {
-				...streamOptions,
-				...(providerRetry?.timeoutMs !== undefined
-					? { timeoutMs: streamOptions?.timeoutMs ?? providerRetry.timeoutMs }
-					: {}),
-				...(providerRetry?.maxRetries !== undefined
-					? { maxRetries: streamOptions?.maxRetries ?? providerRetry.maxRetries }
-					: {}),
-				...(providerRetry?.maxRetryDelayMs !== undefined
-					? { maxRetryDelayMs: streamOptions?.maxRetryDelayMs ?? providerRetry.maxRetryDelayMs }
-					: {}),
-			}),
+		tools: WORKER_CODING_TOOLS.filter((name) => !input.codingTools || input.codingTools.includes(name)),
+		customTools: input.swarmTools.map(createToolDefinitionFromAgentTool),
+		prompt: { customPrompt: buildWorkerSystemPrompt(input) },
 		finishTurn: () => {
-			if (turnsThisWakeup >= maxTurns) {
-				hitMaxTurns = true;
-				return { action: "end" };
-			}
-			return undefined;
+			if (turnsThisWakeup < maxTurns) return undefined;
+			hitMaxTurns = true;
+			return { action: "end" };
 		},
 	});
 
-	const omitFailedAttempt = (message: AssistantMessage): void => {
-		const toolCallIds = new Set(message.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : [])));
-		const currentMessages = agent.state.messages;
-		const index = currentMessages.indexOf(message);
-		const toRemove = new Set<AgentMessage>([message]);
-		if (index >= 0) {
-			for (let i = index + 1; i < currentMessages.length; i++) {
-				const candidate = currentMessages[i]!;
-				if (candidate.role === "assistant") break;
-				if (candidate.role === "toolResult" && toolCallIds.has(candidate.toolCallId)) {
-					toRemove.add(candidate);
-				}
-			}
-			agent.state.messages = currentMessages.filter((m) => !toRemove.has(m));
-		}
-		for (const target of toRemove) {
-			const entryId = entryIdsByMessage.get(target);
-			if (entryId) {
-				sessionManager.appendContextEdit(entryId, null);
-			}
-		}
-	};
-
-	const canContinueFromCurrentMessages = (): boolean => {
-		const messages = agent.state.messages;
-		const last = messages[messages.length - 1];
-		if (!last || messages.every((m) => m.role === "system")) return false;
-		if (last.role === "assistant") return agent.hasQueuedMessages();
-		return true;
-	};
-
-	if (restoredMessages.length === 0 || !input.existingSessionFile) {
-		if (
-			!restored.model ||
-			restored.model.provider !== input.model.provider ||
-			restored.model.modelId !== input.model.id
-		) {
-			sessionManager.appendModelChange(input.model.provider, input.model.id);
-		}
-		if (restoredMessages.length === 0 || restored.thinkingLevel !== input.thinkingLevel) {
-			sessionManager.appendThinkingLevelChange(input.thinkingLevel);
-		}
+	// A fork inherits the conversation, not the previous worker's or coordinator's
+	// system instructions. Keep the full history on disk, including compaction checkpoints.
+	if (session.messages.some((message) => message.role === "system")) {
+		const transform = session.agent.transformContext;
+		session.agent.transformContext = async (messages, signal) => {
+			const context = transform ? await transform(messages, signal) : messages;
+			return [
+				{ role: "system", content: session.systemPrompt, toolsAdded: getCurrentTools(context), timestamp: 0 },
+				...context.filter((message) => message.role !== "system"),
+			];
+		};
 	}
 
-	const unsubscribe = agent.subscribe((event) => {
-		if (disposed) return;
-
+	session.subscribe((event) => {
+		// Abort can race the asynchronous prompt/auth preflight, before a run exists.
+		if (wasAborted || disposed) {
+			if (event.type === "agent_start" || event.type === "compaction_start") void session.abort();
+			if (disposed || event.type !== "message_end") return;
+		}
 		switch (event.type) {
-			case "turn_start": {
+			case "turn_start":
 				turnsThisWakeup++;
 				setActivity("thinking...");
 				break;
-			}
 			case "tool_execution_start": {
 				const summary = summarizeToolActivity(event.toolName, event.args);
 				setActivity(summary);
 				pushTranscript("tool", summary);
 				break;
 			}
-			case "tool_execution_end": {
+			case "tool_execution_end":
 				setActivity("thinking...");
 				break;
-			}
 			case "message_end": {
-				const msg = event.message;
-				if (msg.role === "user" || msg.role === "assistant" || msg.role === "toolResult") {
-					const entryId = sessionManager.appendMessage(msg);
-					entryIdsByMessage.set(msg, entryId);
+				const assistant = event.message;
+				if (assistant.role !== "assistant") break;
+				const text = extractAssistantText(assistant);
+				if (text) {
+					lastAssistantText = text.length > 300 ? `${text.slice(0, 297)}...` : text;
+					pushTranscript("text", text.length > 400 ? `${text.slice(0, 397)}...` : text);
 				}
-				if (msg.role === "assistant") {
-					const assistant = msg as AssistantMessage;
-					runState.lastAssistantMessage = assistant;
-					const text = extractAssistantText(assistant);
-					if (text) {
-						lastAssistantText = text.length > 300 ? `${text.slice(0, 297)}...` : text;
-						pushTranscript("text", text.length > 400 ? `${text.slice(0, 397)}...` : text);
-					}
-					if (assistant.stopReason === "error") {
-						lastRunError = assistant.errorMessage ?? "Provider request failed";
-						pushTranscript("error", lastRunError);
-					} else if (assistant.stopReason === "aborted") {
-						wasAborted = true;
-						retryAttempt = 0;
-					} else {
-						retryAttempt = 0;
-						lastRunError = undefined;
-					}
-					usage = addUsage(usage, {
-						turns: 1,
-						input: assistant.usage?.input ?? 0,
-						output: assistant.usage?.output ?? 0,
-						cacheRead: assistant.usage?.cacheRead ?? 0,
-						cacheWrite: assistant.usage?.cacheWrite ?? 0,
-						cost: assistant.usage?.cost?.total ?? 0,
-					});
-					input.onUsageChange(usage);
+				if (assistant.stopReason === "error") {
+					lastRunError = assistant.errorMessage ?? "Provider request failed";
+					pushTranscript("error", lastRunError);
+				} else if (assistant.stopReason === "aborted") {
+					wasAborted = true;
+				} else {
+					lastRunError = undefined;
 				}
+				recordUsage(assistant.usage, 1);
 				break;
 			}
+			case "auto_retry_start": {
+				refundTurn();
+				const seconds = Math.round(event.delayMs / 100) / 10;
+				setActivity(`retrying ${event.attempt}/${event.maxAttempts} in ${seconds}s...`);
+				pushTranscript(
+					"text",
+					`Retrying (${event.attempt}/${event.maxAttempts}) in ${seconds}s: ${event.errorMessage}`,
+				);
+				break;
+			}
+			case "compaction_start":
+				setActivity("compacting...");
+				break;
+			case "compaction_end":
+				if (event.result?.usage) recordUsage(event.result.usage, 0);
+				if (event.result && event.willRetry) refundTurn();
+				if (event.errorMessage) {
+					pushTranscript("error", event.errorMessage);
+					if (event.reason === "overflow") lastRunError = event.errorMessage;
+				}
+				break;
+			case "agent_end":
+				// Otherwise AgentSession would start another run for undelivered board messages
+				// after finishTurn ends this one. Leave them queued for the next wakeup.
+				if (hitMaxTurns && session.pendingMessageCount && !event.willRetry) void session.abort();
+				break;
 		}
 	});
 
-	const getRetryableFailure = (): AssistantMessage | undefined => {
-		const candidate = runState.lastAssistantMessage;
-		if (!candidate || candidate.stopReason !== "error") return undefined;
-		if (!retryPolicy.enabled || retryAttempt >= retryPolicy.maxRetries) return undefined;
-		if (!isRetryableWorkerError(candidate, agent.state.model.contextWindow ?? 0)) return undefined;
-		return candidate;
-	};
+	function refundTurn(): void {
+		turnsThisWakeup = Math.max(0, turnsThisWakeup - 1);
+		hitMaxTurns = false;
+		lastRunError = undefined;
+	}
 
-	const runWakeup = async (initialText: string): Promise<void> => {
-		const wakeupId = ++activeWakeupId;
+	async function runWakeup(initialText: string): Promise<void> {
 		wakeupActive = true;
 		turnsThisWakeup = 0;
 		hitMaxTurns = false;
 		wasAborted = false;
 		lastAssistantText = undefined;
 		lastRunError = undefined;
-		runState.lastAssistantMessage = undefined;
-		retryAttempt = 0;
 		setActivity("starting...");
-
 		try {
-			await agent.prompt(initialText);
-
-			while (!disposed && !wasAborted) {
-				const failed = getRetryableFailure();
-				if (!failed) break;
-
-				retryAttempt++;
-				const delayMs = retryDelayMs(retryPolicy, retryAttempt);
-				const delaySec = Math.max(0, Math.round(delayMs / 100) / 10);
-				const retrySummary = failed.errorMessage ?? "Provider request failed";
-				setActivity(`retrying ${retryAttempt}/${retryPolicy.maxRetries} in ${delaySec}s...`);
-				pushTranscript(
-					"text",
-					`Retrying (${retryAttempt}/${retryPolicy.maxRetries}) in ${delaySec}s: ${retrySummary}`,
-				);
-
-				omitFailedAttempt(failed);
-				if (turnsThisWakeup > 0) turnsThisWakeup--;
-				hitMaxTurns = false;
-				lastRunError = undefined;
-				runState.lastAssistantMessage = undefined;
-
-				if (!canContinueFromCurrentMessages()) {
-					lastRunError = retrySummary;
-					break;
-				}
-
-				const sleepController = new AbortController();
-				retryAbortController = sleepController;
-				try {
-					await abortableSleep(delayMs, sleepController.signal);
-				} catch (err) {
-					if (err instanceof RetrySleepAbortError) {
-						wasAborted = true;
-						break;
-					}
-					throw err;
-				} finally {
-					if (retryAbortController === sleepController) {
-						retryAbortController = undefined;
-					}
-				}
-
-				if (disposed || wasAborted) break;
-
-				setActivity("thinking...");
-				await agent.continue();
-			}
-
-			if (disposed) {
-				if (activeWakeupId === wakeupId) wakeupActive = false;
-				return;
-			}
-
-			const error = wasAborted ? undefined : lastRunError;
-			const reason: SwarmStopReason = error ? "error" : wasAborted ? "aborted" : hitMaxTurns ? "max_turns" : "idle";
-			const idleInfo: SwarmWorkerIdleInfo = {
-				reason,
-				turnsUsed: turnsThisWakeup,
-				maxTurns,
-				lastOutput: lastAssistantText,
-				error,
-			};
-
-			// Clear running state before invoking onIdle so synchronous re-delivery
-			// (e.g. pulling the next task in a worker pool) starts a fresh wakeup.
-			if (activeWakeupId === wakeupId) {
-				wakeupActive = false;
-				retryAbortController = undefined;
-				lastRunError = undefined;
-				runState.lastAssistantMessage = undefined;
-				hitMaxTurns = false;
-				wasAborted = false;
-			}
-			setActivity(undefined);
-			input.onIdle(idleInfo);
+			await session.prompt(initialText, { expandPromptTemplates: false });
 		} catch (err) {
-			if (disposed) {
-				if (activeWakeupId === wakeupId) wakeupActive = false;
-				return;
-			}
-			const msg = err instanceof Error ? err.message : String(err);
-			pushTranscript("error", msg);
-			const idleInfo: SwarmWorkerIdleInfo = {
-				reason: "error",
-				turnsUsed: turnsThisWakeup,
-				maxTurns,
-				lastOutput: lastAssistantText,
-				error: msg,
-			};
-			if (activeWakeupId === wakeupId) {
-				wakeupActive = false;
-				retryAbortController = undefined;
-				lastRunError = undefined;
-				runState.lastAssistantMessage = undefined;
-				hitMaxTurns = false;
-				wasAborted = false;
-			}
-			setActivity(undefined);
-			input.onIdle(idleInfo);
+			lastRunError = err instanceof Error ? err.message : String(err);
+			pushTranscript("error", lastRunError);
 		}
-	};
+		// Clear running state before onIdle so a pool can synchronously deliver its next task.
+		wakeupActive = false;
+		if (disposed) {
+			session.dispose();
+			return;
+		}
+		// A pause clears the session queues, but an immediate resume can arrive while
+		// the aborted request unwinds. A stale idle notification would cancel that wakeup.
+		if (afterAbort.length) {
+			void runWakeup(afterAbort.splice(0).join("\n\n"));
+			return;
+		}
+		const error = wasAborted ? undefined : lastRunError;
+		const reason: SwarmStopReason = error ? "error" : wasAborted ? "aborted" : hitMaxTurns ? "max_turns" : "idle";
+		setActivity(undefined);
+		input.onIdle({ reason, turnsUsed: turnsThisWakeup, maxTurns, lastOutput: lastAssistantText, error });
+	}
+
+	function abort(): void {
+		wasAborted = true;
+		afterAbort.length = 0;
+		session.clearQueue();
+		void session.abort();
+	}
 
 	return {
 		name: input.name,
 		get sessionFile() {
-			return sessionManager.getSessionFile();
+			return session.sessionFile;
 		},
-		isRunning(): boolean {
-			return wakeupActive || agent.state.isStreaming || agent.signal !== undefined;
-		},
-		async deliver(text: string, options?: { steer?: boolean }): Promise<void> {
+		isRunning: () => wakeupActive,
+		async deliver(text, options) {
 			if (disposed) return;
 			pushTranscript("prompt", text.length > 240 ? `${text.slice(0, 237)}...` : text);
-			if (wakeupActive || agent.state.isStreaming || agent.signal !== undefined) {
-				const msg: AgentMessage = { role: "user", content: text, timestamp: Date.now() };
-				if (options?.steer) {
-					agent.steer(msg);
-				} else {
-					agent.followUp(msg);
-				}
-				return;
-			}
-			void runWakeup(text);
+			if (!wakeupActive) void runWakeup(text);
+			else if (wasAborted) afterAbort.push(text);
+			else if (options?.steer) await session.steer(text);
+			else await session.followUp(text);
 		},
-		setModel(model: Model<Api>, thinkingLevel?: ThinkingLevel): void {
-			agent.state.model = model;
-			if (thinkingLevel !== undefined) {
-				agent.state.thinkingLevel = thinkingLevel;
-				sessionManager.appendThinkingLevelChange(thinkingLevel);
-			}
-			sessionManager.appendModelChange(model.provider, model.id);
+		async setModel(model, thinkingLevel) {
+			await session.setModel(model);
+			if (thinkingLevel !== undefined) session.setThinkingLevel(thinkingLevel);
 		},
-		abort(): void {
-			wasAborted = true;
-			retryAbortController?.abort();
-			agent.clearAllQueues();
-			agent.abort();
-		},
+		abort,
 		dispose(): void {
 			if (disposed) return;
 			disposed = true;
-			retryAbortController?.abort();
-			agent.clearAllQueues();
-			agent.abort();
-			unsubscribe();
+			abort();
+			if (!wakeupActive) session.dispose();
 			setActivity(undefined);
 		},
-		getTranscript(): readonly SwarmTranscriptItem[] {
-			return transcript;
-		},
-		getUsage(): SwarmMemberUsage {
-			return { ...usage };
-		},
-		getCurrentActivity(): string | undefined {
-			return currentActivity;
-		},
+		getTranscript: () => transcript,
+		getUsage: () => ({ ...usage }),
+		getCurrentActivity: () => currentActivity,
 	};
 }

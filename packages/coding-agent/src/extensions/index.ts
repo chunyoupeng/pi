@@ -7,6 +7,7 @@ import goalExtension from "./goal/index.ts";
 import llamaExtension from "./llama/index.ts";
 import mcpExtension from "./mcp/index.ts";
 import memoryExtension from "./memory/index.ts";
+import orgExtension from "./org/index.ts";
 import subagentExtension from "./subagent/index.ts";
 import swarmExtension from "./swarm/index.ts";
 import teamExtension from "./team/index.ts";
@@ -22,6 +23,7 @@ export const builtInExtensions: InlineExtension[] = [
 	{ name: "subagent", factory: subagentExtension, replaceable: true, builtin: true },
 	{ name: "swarm", factory: swarmExtension, replaceable: true, builtin: true },
 	{ name: "team", factory: teamExtension, replaceable: true, builtin: true },
+	{ name: "org", factory: orgExtension, replaceable: true, builtin: true },
 	{ name: "workspace", factory: workspaceExtension, replaceable: true, builtin: true },
 	{ name: "llama.cpp", factory: llamaExtension, builtin: true },
 	{ name: "codemode", factory: codemodeExtension, replaceable: true, builtin: true },

@@ -59,9 +59,12 @@ export interface SwarmHostContext {
 	getSessionEntries?: () => readonly FileEntry[];
 	retryPolicy?: RetryPolicy;
 	providerRetry?: SwarmWorkerProviderRetryOptions;
+	settings?: Settings;
 }
 
 export interface SwarmAddInput {
+	/** Cancel provisioning when the caller is paused or dismissed. */
+	signal?: AbortSignal;
 	name: string;
 	brief: string;
 	model?: string;
@@ -211,6 +214,7 @@ export function createHostContextFromExtension(ctx: ExtensionContext, settings?:
 		modelRegistry: ctx.modelRegistry,
 		sessionFile: ctx.sessionManager.getSessionFile(),
 		getSessionEntries: () => ctx.sessionManager.getEntries(),
+		settings,
 		retryPolicy,
 		providerRetry,
 	};
@@ -546,7 +550,9 @@ export class SwarmManager {
 		input: SwarmAddInput,
 		host: SwarmHostContext,
 	): Promise<SwarmAddResult> {
+		input.signal?.throwIfAborted();
 		await this.ensureSwarmInternal(host);
+		input.signal?.throwIfAborted();
 		const manifest = this.manifest!;
 		const actorRecord = manifest.members[actor];
 		if (!actorRecord || actorRecord.state === "killed") {
@@ -690,9 +696,13 @@ export class SwarmManager {
 			manifest.members[spec.name] = record;
 
 			try {
+				input.signal?.throwIfAborted();
 				const handle = await this.instantiateWorker(record, targetModel, host, forkSource);
+				input.signal?.throwIfAborted();
 				record.sessionFile = handle.sessionFile;
 			} catch (err) {
+				this.liveWorkers.get(spec.name)?.dispose();
+				this.liveWorkers.delete(spec.name);
 				delete manifest.members[spec.name];
 				await this.workspaceOps.cleanup({
 					mode: workspaceMode,
@@ -833,7 +843,7 @@ export class SwarmManager {
 		}
 
 		const handle = await this.ensureWorkerLoaded(targetName, host, resolvedModel);
-		handle.setModel(resolvedModel, effectiveThinking);
+		await handle.setModel(resolvedModel, effectiveThinking);
 		target.model = label;
 		target.thinkingLevel = effectiveThinking;
 		target.state = "waiting";
@@ -1069,10 +1079,10 @@ export class SwarmManager {
 			this.cancelPendingWakeup(name);
 		}
 		let stopped = 0;
-		for (const [name, handle] of this.liveWorkers.entries()) {
-			const record = this.manifest.members[name];
-			if (record && record.state === "working") {
-				handle.abort();
+		for (const record of Object.values(this.manifest.members)) {
+			if (record.role === "worker" && record.state === "working") {
+				const name = record.name;
+				this.liveWorkers.get(name)?.abort();
 				record.state = "waiting";
 				record.lastStopReason = "aborted";
 				record.updatedAt = this.now();
@@ -1267,7 +1277,7 @@ export class SwarmManager {
 
 		let handle: SwarmWorkerHandle;
 		try {
-			handle = await this.ensureWorkerLoaded(name, this.hostContext);
+			handle = this.liveWorkers.get(name) ?? (await this.ensureWorkerLoaded(name, this.hostContext));
 		} catch (err) {
 			record.lastError = err instanceof Error ? err.message : String(err);
 			record.state = "stopped";
@@ -1278,9 +1288,9 @@ export class SwarmManager {
 			return;
 		}
 
-		// Re-read member from manifest after awaiting hydration in case the worker was killed meanwhile.
+		// A pause or kill can cancel the wakeup while the worker is being loaded.
 		const current = this.manifest?.members[name];
-		if (this.disposed || !this.manifest || !current || current.state === "killed") return;
+		if (this.disposed || !this.manifest || current?.state !== "working") return;
 		const freshUnread = this.posts.filter((p) => p.seq > current.lastReadSeq);
 		if (freshUnread.length === 0) {
 			if (!handle.isRunning()) {
@@ -1350,6 +1360,7 @@ export class SwarmManager {
 			maxTurnsPerWakeup: record.maxTurnsPerWakeup ?? this.maxTurnsPerWakeup,
 			retryPolicy: host.retryPolicy,
 			providerRetry: host.providerRetry,
+			settings: host.settings,
 			onActivityChange: (activity) => {
 				if (activity) {
 					this.activities.set(record.name, activity);

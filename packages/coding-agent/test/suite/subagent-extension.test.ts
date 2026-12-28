@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { getSystemMessageText, type TranscriptContext } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
+import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
 import { builtInExtensions } from "../../src/extensions/index.ts";
@@ -273,6 +273,80 @@ describe("subagent built-in extension", () => {
 		// The subagent sees only the prompt, none of the main conversation.
 		expect(subagentTexts[0]).toContain("Find where the parser is defined.");
 		expect(subagentTexts[0]).not.toContain("Where is the parser?");
+	});
+
+	it("retries and runs tools in one private session with only the shared project instructions", async () => {
+		const harness = await setup([
+			(pi) => {
+				pi.on("before_agent_start", ({ systemPromptOptions }) => {
+					systemPromptOptions.customPrompt = "Host-only instructions";
+					systemPromptOptions.sections.private = "Host-only section";
+					systemPromptOptions.appendSystemPrompt = "Shared addendum";
+					systemPromptOptions.contextFiles.push({ path: "AGENTS.md", content: "Shared guidelines" });
+				});
+			},
+		]);
+		harness.settingsManager.applyOverrides({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 5 } });
+		writeFileSync(join(harness.tempDir, "README.md"), "Private tool output");
+		const release = Promise.withResolvers<void>();
+		const requests: TranscriptContext[] = [];
+		const ids = new Set<string>();
+		let notification = "";
+		const route: FauxResponseStep = async (context, options) => {
+			if (!isSubagentRequest(context)) {
+				notification = requestInfo(context).text;
+				return fauxAssistantMessage("OK");
+			}
+			if (options?.sessionId) ids.add(options.sessionId);
+			requests.push(context);
+			await release.promise;
+			if (requests.length === 1)
+				return fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" });
+			if (requests.length === 2)
+				return fauxAssistantMessage(fauxToolCall("read", { path: "README.md" }), { stopReason: "toolUse" });
+			return fauxAssistantMessage("Reviewed file");
+		};
+		harness.setResponses([delegate({}), route, route, route, route, route]);
+		await harness.session.prompt("Inspect repository");
+		release.resolve();
+		await waitForSettledRuns(harness, 2);
+
+		expect(ids.size).toBe(1);
+		expect(ids.has(harness.session.sessionId)).toBe(false);
+		expect(requests).toHaveLength(3);
+		const { system, text } = requestInfo(requests[2]);
+		expect(system).toContain("Shared addendum");
+		expect(system).toContain("Shared guidelines");
+		expect(system).not.toContain("Host-only");
+		expect(text).toContain("Private tool output");
+		expect(notification).not.toContain("Private tool output");
+		expect(notification).toContain("Reviewed file");
+		expect(notification).toContain("1 tool use");
+	});
+
+	it("stops a running child without aborting the main session", async () => {
+		const harness = await setup();
+		const started = Promise.withResolvers<void>();
+		const stopped = Promise.withResolvers<void>();
+		let notification = "";
+		const route: FauxResponseStep = async (context, options) => {
+			if (!isSubagentRequest(context)) {
+				notification = requestInfo(context).text;
+				return fauxAssistantMessage("OK");
+			}
+			options?.signal?.addEventListener("abort", () => stopped.resolve(), { once: true });
+			started.resolve();
+			await stopped.promise;
+			return fauxAssistantMessage("", { stopReason: "aborted" });
+		};
+		harness.setResponses([delegate({}), route, route, route]);
+		await harness.session.prompt("Delegate");
+		await started.promise;
+		await harness.session.prompt("/agents stop agent-1");
+		await waitForSettledRuns(harness, 2);
+
+		expect(notification).toContain("[Subagent stopped: agent-1");
+		expect(getAssistantTexts(harness).filter(Boolean)).toEqual(["OK", "OK"]);
 	});
 
 	it("gives general-purpose all coding tools and does not expose foreground mode", async () => {

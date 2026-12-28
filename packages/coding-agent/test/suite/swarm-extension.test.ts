@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { getCurrentSystemPrompt, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import type { TUI } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
@@ -860,15 +861,15 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 		});
 	});
 
-	it("runs a real in-process Agent worker that posts to the board and wakes the idle coordinator", async () => {
+	it("runs a real in-process AgentSession worker that posts to the board and wakes the idle coordinator", async () => {
 		const { harness } = await setup();
 
 		// Route responses by inspecting whether the prompt is from the coordinator or the @builder worker!
 		let coordinatorStep = 0;
 		let workerStep = 0;
-		const router = async (context: { messages: unknown[] }) => {
+		const router = async (context: TranscriptContext) => {
 			const text = context.messages.map(getMessageText).join("\n");
-			const isBuilder = text.includes('You are swarm worker "@builder"');
+			const isBuilder = getCurrentSystemPrompt(context.messages).includes('You are swarm worker "@builder"');
 			if (isBuilder) {
 				await waitForSettledCount(harness, 1);
 				workerStep++;
@@ -1040,9 +1041,9 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 		let forkedWorkerSawPriorContext = false;
 		let workerStep = 0;
 
-		const router = (context: { messages: unknown[] }) => {
+		const router = (context: TranscriptContext) => {
 			const text = context.messages.map(getMessageText).join("\n");
-			if (text.includes('You are swarm worker "@analyst"')) {
+			if (getCurrentSystemPrompt(context.messages).includes('You are swarm worker "@analyst"')) {
 				workerStep++;
 				if (text.includes("SECRET_DESIGN_TOKEN_42")) {
 					forkedWorkerSawPriorContext = true;
@@ -1104,9 +1105,9 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 		let sawInspectResult = false;
 		let coordinatorStep = 0;
 
-		const router = async (context: { messages: unknown[] }) => {
+		const router = async (context: TranscriptContext) => {
 			const text = context.messages.map(getMessageText).join("\n");
-			if (text.includes('You are swarm worker "@runner"')) {
+			if (getCurrentSystemPrompt(context.messages).includes('You are swarm worker "@runner"')) {
 				await waitForSettledCount(harness, 1);
 				// Return a toolCall so turn 1 finishes with finishTurn -> max_turns!
 				return fauxAssistantMessage([fauxToolCall("write", { path: "partial.txt", content: "step-1\n" })], {
@@ -1418,7 +1419,7 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 	});
 });
 
-describe("createPiSwarmWorker retry mechanism", () => {
+describe("createPiSwarmWorker sessions", () => {
 	const tempDirs: string[] = [];
 	const harnesses: Harness[] = [];
 
@@ -1433,15 +1434,17 @@ describe("createPiSwarmWorker retry mechanism", () => {
 
 	async function createWorkerSetup(
 		overrides: {
+			models?: HarnessOptions["models"];
 			retryPolicy?: SwarmWorkerFactoryInput["retryPolicy"];
+			settings?: SwarmWorkerFactoryInput["settings"];
 			maxTurnsPerWakeup?: number;
 			swarmTools?: SwarmWorkerFactoryInput["swarmTools"];
 			onActivityChange?: (activity: string | undefined) => void;
 		} = {},
 	) {
-		const harness = await createHarness();
+		const harness = await createHarness({ models: overrides.models });
 		harnesses.push(harness);
-		const sessionsDir = makeTempDir("pi-swarm-worker-retry-");
+		const sessionsDir = makeTempDir("pi-swarm-worker-");
 		tempDirs.push(sessionsDir);
 
 		const activities: Array<string | undefined> = [];
@@ -1451,7 +1454,7 @@ describe("createPiSwarmWorker retry mechanism", () => {
 				resolveIdle = resolve;
 			});
 
-		const worker = createPiSwarmWorker({
+		const input: SwarmWorkerFactoryInput = {
 			name: "astra-1",
 			addedBy: COORDINATOR_NAME,
 			cwd: harness.tempDir,
@@ -1461,6 +1464,7 @@ describe("createPiSwarmWorker retry mechanism", () => {
 			thinkingLevel: "off",
 			modelRegistry: new ModelRegistry(harness.session.modelRuntime),
 			sessionsDir,
+			settings: overrides.settings,
 			swarmTools: overrides.swarmTools ?? [],
 			maxTurnsPerWakeup: overrides.maxTurnsPerWakeup ?? 5,
 			retryPolicy: overrides.retryPolicy ?? {
@@ -1477,10 +1481,149 @@ describe("createPiSwarmWorker retry mechanism", () => {
 			onIdle: (info) => {
 				resolveIdle?.(info);
 			},
-		});
+		};
 
-		return { harness, worker, sessionsDir, activities, nextIdle };
+		return { harness, worker: createPiSwarmWorker(input), sessionsDir, activities, nextIdle, input };
 	}
+
+	it("restores the child history without inheriting its previous role or permissions", async () => {
+		const { harness, worker, input, nextIdle } = await createWorkerSetup();
+		harness.setResponses([fauxAssistantMessage("Workspace report")]);
+		const first = nextIdle();
+		await worker.deliver("Inspect the workspace");
+		await first;
+		worker.dispose();
+
+		const fork = createPiSwarmWorker({
+			...input,
+			name: "reviewer",
+			forkSource: { sessionFile: worker.sessionFile },
+			codingTools: ["read", "team"],
+		});
+		let request: TranscriptContext | undefined;
+		harness.setResponses([
+			(context) => {
+				request = context;
+				return fauxAssistantMessage("Reviewed");
+			},
+		]);
+		const second = nextIdle();
+		await fork.deliver("Review");
+		expect((await second).reason).toBe("idle");
+		fork.dispose();
+		expect(fork.sessionFile).not.toBe(worker.sessionFile);
+		expect(request?.messages.map(getMessageText)).toContain("Workspace report");
+		expect(request?.messages.filter((message) => message.role === "system")).toHaveLength(1);
+		const prompt = getCurrentSystemPrompt(request!.messages);
+		expect(prompt).toContain('You are swarm worker "@reviewer"');
+		expect(prompt).not.toContain("@astra-1");
+		expect(prompt).not.toContain("Use `swarm`");
+		expect(getCurrentTools(request!.messages).map((tool) => tool.name)).toEqual(["read"]);
+		expect(harness.session.messages).toHaveLength(0);
+	});
+
+	it("resumes the same session file, switching models without changing the host", async () => {
+		const { harness, worker, input, nextIdle } = await createWorkerSetup({
+			models: [{ id: "first" }, { id: "second", reasoning: true }],
+		});
+		harness.setResponses([fauxAssistantMessage("Previous finding")]);
+		const first = nextIdle();
+		await worker.deliver("Start");
+		await first;
+		worker.dispose();
+
+		const resumed = createPiSwarmWorker({
+			...input,
+			existingSessionFile: worker.sessionFile,
+			initialUsage: worker.getUsage(),
+		});
+		await resumed.setModel(harness.getModel("second")!, "high");
+		let seen: string[] = [];
+		harness.setResponses([
+			(context, options, _state, model) => {
+				seen = context.messages.map(getMessageText);
+				return fauxAssistantMessage(`${model.id}:${options?.reasoning}`);
+			},
+		]);
+		const next = nextIdle();
+		await resumed.deliver("Finish");
+		expect((await next).lastOutput).toBe("second:high");
+		expect(seen).toContain("Previous finding");
+		expect(resumed.sessionFile).toBe(worker.sessionFile);
+		expect(resumed.getUsage().turns).toBe(2);
+		expect(harness.session.model?.id).toBe("first");
+		resumed.dispose();
+	});
+
+	it("stops during prompt preflight before a tool can make changes", async () => {
+		const { harness, worker, nextIdle } = await createWorkerSetup();
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("write", { path: "cancelled.txt", content: "late" }), {
+				stopReason: "toolUse",
+			}),
+		]);
+		const first = nextIdle();
+		await worker.deliver("Create the file");
+		worker.abort();
+		expect((await first).reason).toBe("aborted");
+		expect(existsSync(join(harness.tempDir, "cancelled.txt"))).toBe(false);
+		worker.dispose();
+	});
+
+	it("compacts on overflow, refunds the failed turn and persists the recovered session", async () => {
+		const { harness, worker, sessionsDir, activities, nextIdle } = await createWorkerSetup({
+			settings: { compaction: { enabled: true, reserveTokens: 0, keepRecentTokens: 1 } },
+		});
+		harness.setResponses([
+			fauxAssistantMessage("First report"),
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "prompt is too long" }),
+			fauxAssistantMessage("Summary of the prior report"),
+			fauxAssistantMessage("Summary of this turn"),
+			fauxAssistantMessage("Recovered after compaction"),
+		]);
+		const first = nextIdle();
+		await worker.deliver("Report on this task");
+		await first;
+		const second = nextIdle();
+		await worker.deliver("Continue the task");
+		expect(await second).toMatchObject({
+			reason: "idle",
+			error: undefined,
+			turnsUsed: 1,
+			lastOutput: "Recovered after compaction",
+		});
+		expect(activities).toContain("compacting...");
+		expect(worker.getUsage().turns).toBe(3);
+		const restored = SessionManager.open(worker.sessionFile!, sessionsDir, harness.tempDir);
+		expect(restored.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+		expect(restored.buildSessionContext().messages.map(getMessageText)).toContain("Recovered after compaction");
+		worker.dispose();
+	});
+
+	it("does not let queued board messages push a wakeup past its turn limit", async () => {
+		const { harness, worker, nextIdle } = await createWorkerSetup({ maxTurnsPerWakeup: 1 });
+		let messages: string[] = [];
+		harness.setResponses([
+			async () => {
+				await worker.deliver("New information", { steer: true });
+				return fauxAssistantMessage(fauxToolCall("ls", { path: "." }), { stopReason: "toolUse" });
+			},
+			(context) => {
+				messages = context.messages.map(getMessageText);
+				return fauxAssistantMessage("Done");
+			},
+		]);
+		const first = nextIdle();
+		await worker.deliver("List files");
+		expect(await first).toMatchObject({ reason: "max_turns", turnsUsed: 1 });
+		expect(harness.getPendingResponseCount()).toBe(1);
+		const second = nextIdle();
+		await worker.deliver("Continue");
+		await second;
+		expect(messages).toContain("New information");
+		expect(messages).toContain("Continue");
+		worker.dispose();
+	});
 
 	it("retries transient ECONNRESET errors, refunds turn budget, and omits failed attempts from restored context", async () => {
 		const { harness, worker, sessionsDir, activities, nextIdle } = await createWorkerSetup();

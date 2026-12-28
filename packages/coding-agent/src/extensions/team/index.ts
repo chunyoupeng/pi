@@ -1,15 +1,34 @@
 import { randomUUID } from "node:crypto";
 import { Box, Markdown, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { StringEnum } from "../../core/extensions/pi-ai-extension-view.ts";
 import { defineTool, type ExtensionContext, type ExtensionFactory } from "../../core/extensions/types.ts";
 import type { BuildSystemPromptOptions } from "../../core/system-prompt.ts";
 import { serveTeam } from "../../core/team/server.ts";
-import { type BoardEntry, humanAuthor, messageLimit, Team } from "../../core/team/team.ts";
+import { type BoardEntry, humanAuthor, messageLimit, type Team } from "../../core/team/team.ts";
 import { getMarkdownTheme } from "../../modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../utils/ansi.ts";
 import { sanitizeBinaryOutput } from "../../utils/shell.ts";
-import { memberFactory } from "./member.ts";
+import { OrgDelegation } from "../org/delegation.ts";
+import {
+	assertValidModelSpec,
+	DEFAULT_SWARM_WORKER_MODEL,
+	filterReadOnlyTools,
+	TEAM_THINKING_LEVELS,
+	type TeamThinkingLevel,
+} from "./model-spec.ts";
+import { createTeamRuntime } from "./runtime.ts";
 import { teamTool } from "./tool.ts";
+
+interface TeamStartOptions {
+	model?: string;
+	models?: string[];
+	thinkingLevel?: TeamThinkingLevel;
+	swarmModel?: string;
+	swarmThinkingLevel?: TeamThinkingLevel;
+	maxAgents?: number;
+	readOnly?: boolean;
+}
 
 function formatTeamStatus(team: Team): string {
 	const snap = team.snapshot();
@@ -31,6 +50,7 @@ function formatTeamStatus(team: Team): string {
 
 const teamExtension: ExtensionFactory = (pi) => {
 	let current: Team | undefined;
+	let currentDelegation: OrgDelegation | undefined;
 	let page: Awaited<ReturnType<typeof serveTeam>> | undefined;
 	let closed = false;
 	let starting = false;
@@ -87,10 +107,10 @@ const teamExtension: ExtensionFactory = (pi) => {
 			exposure: "model-only",
 			executionMode: "sequential",
 			description:
-				"Only when the user explicitly asks to start Pi Team: hand off a self-contained public goal to three autonomous background peers. Call alone as the final action. The user then talks to the team directly.",
-			promptSnippet: "Start Pi Team from an agreed public brief and end your turn",
+				"Hand off to a foreground Team whiteboard, replacing chat until /team stop. When org is available, prefer org start for background Teams unless the user explicitly wants direct board mode. Call alone as the final action.",
+			promptSnippet: "Switch to the foreground Team board and end your turn",
 			promptGuidelines: [
-				"Use team_start only on an explicit request to launch Team, not for discussion, drafting, or ordinary delegation. Clarify blocking ambiguities first. In the user's language turn the conversation into a standalone goal with relevant context, constraints, deliverables and acceptance checks. Omit secrets and private chat; do not invent scope or permissions. Call it alone and stop; do not supervise or poll.",
+				"Use team_start only on an explicit request for foreground Team mode (or to launch Team when org is unavailable), not for discussion, drafting, or ordinary delegation. Clarify blocking ambiguities first. In the user's language turn the conversation into a standalone goal with relevant context, constraints, deliverables and acceptance checks. Omit secrets and private chat; do not invent scope or permissions. Call it alone and stop; do not supervise or poll.",
 			],
 			parameters: Type.Object(
 				{
@@ -99,10 +119,49 @@ const teamExtension: ExtensionFactory = (pi) => {
 						maxLength: messageLimit,
 						description: "Public brief. Peers do not see this conversation.",
 					}),
+					model: Type.Optional(
+						Type.String({
+							description: "Optional model spec (with optional :thinkingLevel suffix) for Team peers.",
+						}),
+					),
+					models: Type.Optional(
+						Type.Array(Type.String({ minLength: 1 }), {
+							minItems: 1,
+							description: "Optional model specs (with optional :thinkingLevel suffix) rotated across Team peers.",
+						}),
+					),
+					thinkingLevel: Type.Optional(
+						StringEnum(TEAM_THINKING_LEVELS, {
+							description: "Optional thinking level for Team peers.",
+						}),
+					),
+					swarmModel: Type.Optional(
+						Type.String({
+							description:
+								"Optional default model spec (with optional :thinkingLevel suffix) for delegated Swarm workers.",
+						}),
+					),
+					swarmThinkingLevel: Type.Optional(
+						StringEnum(TEAM_THINKING_LEVELS, {
+							description: "Optional default thinking level for delegated Swarm workers.",
+						}),
+					),
+					maxAgents: Type.Optional(
+						Type.Integer({
+							minimum: 0,
+							maximum: 18,
+							description: "Optional Team-wide Swarm worker limit (0..18). Zero disables delegation.",
+						}),
+					),
+					readOnly: Type.Optional(
+						Type.Boolean({
+							description: "Restrict Team peers and delegated Swarm workers to read-only coding tools.",
+						}),
+					),
 				},
 				{ additionalProperties: false },
 			),
-			async execute(_id, { goal }, signal, _update, ctx) {
+			async execute(_id, params, signal, _update, ctx) {
 				if (!ctx.hasUI) throw new Error("Team requires an interactive session.");
 				if (!promptOptions || promptOptions.cwd !== ctx.cwd)
 					throw new Error("Start Team in a new turn in the current workspace.");
@@ -115,7 +174,15 @@ const teamExtension: ExtensionFactory = (pi) => {
 					last.message.content.filter((block) => block.type === "toolCall").length > 1
 				)
 					throw new Error("Call team_start alone, without other tools.");
-				await start(goal.trim(), ctx, promptOptions, signal);
+				await start(params.goal.trim(), ctx, promptOptions, signal, {
+					model: params.model,
+					models: params.models,
+					thinkingLevel: params.thinkingLevel,
+					swarmModel: params.swarmModel,
+					swarmThinkingLevel: params.swarmThinkingLevel,
+					maxAgents: params.maxAgents,
+					readOnly: params.readOnly,
+				});
 				return {
 					content: [{ type: "text", text: "Team 已接手。输入 /team 查看面板，/team stop 返回普通对话。" }],
 					details: undefined,
@@ -211,6 +278,7 @@ const teamExtension: ExtensionFactory = (pi) => {
 		ctx: ExtensionContext,
 		options: BuildSystemPromptOptions,
 		signal?: AbortSignal,
+		startOptions?: TeamStartOptions,
 	): Promise<void> {
 		if (starting || closed || current?.active) throw new Error("Team is already running or unavailable.");
 		if (/^(?:only\s+|[!！]?\s*(?:@|\/dm\b))/.test(text))
@@ -218,29 +286,83 @@ const teamExtension: ExtensionFactory = (pi) => {
 		if (!pi.getAllTools().some((tool) => tool.name === "team")) {
 			throw new Error("Team requires the team tool. Check --tools and --exclude-tools.");
 		}
+		if (startOptions?.model !== undefined) assertValidModelSpec(startOptions.model, ctx.modelRegistry, "model");
+		if (startOptions?.models !== undefined) {
+			if (!startOptions.models.length) throw new Error("models 不能为空。");
+			for (const spec of startOptions.models) assertValidModelSpec(spec, ctx.modelRegistry, "model");
+		}
+		if (startOptions?.swarmModel !== undefined)
+			assertValidModelSpec(startOptions.swarmModel, ctx.modelRegistry, "swarmModel");
+
 		const settings = pi.getSettings();
-		const create = memberFactory(ctx, pi.getActiveTools(), settings, options);
+		const rawEnabled = pi.getActiveTools();
+		const readOnly = startOptions?.readOnly;
+		const enabled = readOnly ? filterReadOnlyTools(rawEnabled, true) : rawEnabled;
+		const maxAgents = startOptions?.maxAgents ?? settings.team?.maxAgents;
+		if (startOptions?.maxAgents && (!enabled.includes("swarm") || !enabled.includes("board"))) {
+			throw new Error("配置 Swarm 需要启用 swarm 和 board 工具。");
+		}
+
+		const explicitPeerModels = startOptions?.models?.length
+			? startOptions.models
+			: startOptions?.model
+				? [startOptions.model]
+				: undefined;
+		const teamSettingsPeerModels = settings.team?.models?.length
+			? settings.team.models
+			: settings.team?.model
+				? [settings.team.model]
+				: undefined;
+		const peerModelSpecs = explicitPeerModels ?? teamSettingsPeerModels;
+		const peerModelLayer = explicitPeerModels ? 2 : teamSettingsPeerModels ? 1 : 0;
+		const peerThinkingLevel =
+			startOptions?.thinkingLevel ?? settings.team?.thinkingLevel ?? ctx.thinkingLevel ?? "off";
+		const peerThinkingLayer =
+			startOptions?.thinkingLevel !== undefined ? 2 : settings.team?.thinkingLevel !== undefined ? 1 : 0;
+
+		const swarmModel = startOptions?.swarmModel ?? settings.team?.swarmModel ?? DEFAULT_SWARM_WORKER_MODEL;
+		const swarmModelLayer =
+			startOptions?.swarmModel !== undefined ? 2 : settings.team?.swarmModel !== undefined ? 1 : 0;
+		const swarmThinkingLevel = startOptions?.swarmThinkingLevel ?? settings.team?.swarmThinkingLevel;
+		const swarmThinkingLayer =
+			startOptions?.swarmThinkingLevel !== undefined
+				? 2
+				: settings.team?.swarmThinkingLevel !== undefined
+					? 1
+					: 0;
+
 		const teamId = randomUUID();
-		const peers = new Map<string, ReturnType<typeof create>>();
 		let activeServer: Awaited<ReturnType<typeof serveTeam>> | undefined;
-		const team = new Team(
+		const delegation =
+			maxAgents !== 0 && enabled.includes("swarm") && enabled.includes("board")
+				? new OrgDelegation({
+						settings,
+						enabledTools: enabled,
+						maxWorkers: maxAgents,
+						teamGoal: text,
+						defaultModel: swarmModel,
+						strictDefaultModel: startOptions?.swarmModel !== undefined,
+						defaultThinkingLevel: swarmThinkingLevel,
+						overrideDefaultModelThinking: swarmThinkingLayer > swarmModelLayer,
+						readOnly,
+						onResult(owner, resultText) {
+							runtime.report(owner, resultText);
+						},
+						onChange() {
+							runtime.team.workChanged();
+							activeServer?.notify();
+						},
+					})
+				: undefined;
+		const runtime = createTeamRuntime(
 			text,
+			ctx,
+			enabled,
+			settings,
+			options,
 			{
-				create(name) {
-					peers.set(name, create(name, team));
-				},
-				deliver(name, message, entry, priority) {
-					peers.get(name)?.deliver(message, entry, priority);
-				},
 				trace(event) {
 					pi.appendEntry("team-event", { time: Date.now(), ...event });
-				},
-				pause(name) {
-					peers.get(name)?.pause();
-				},
-				stop(name) {
-					peers.get(name)?.stop();
-					peers.delete(name);
 				},
 				record(entry) {
 					if (entry.departed) markDeparted(teamId, entry.departed);
@@ -255,26 +377,42 @@ const teamExtension: ExtensionFactory = (pi) => {
 				ended() {
 					if (!closed) ctx.ui.setStatus("team", undefined);
 					activeServer?.notify();
+					if (delegation) {
+						if (currentDelegation === delegation) currentDelegation = undefined;
+						void delegation.dispose();
+					}
 				},
 			},
-			settings.team,
+			delegation,
+			{
+				modelSpecs: peerModelSpecs,
+				strictModels: Boolean(explicitPeerModels),
+				thinkingLevel: peerThinkingLevel,
+				overrideSpecThinking: peerThinkingLayer > peerModelLayer,
+				readOnly,
+			},
 		);
+		const { team } = runtime;
 		starting = true;
 		try {
 			const server = await serveTeam(team);
 			if (closed || signal?.aborted || ctx.hasPendingMessages()) {
 				server.close();
+				await delegation?.dispose();
 				throw new Error("Team start cancelled: session closed, aborted, or new input pending.");
 			}
 			activeServer = server;
 			page?.close();
 			page = server;
 			current = team;
+			currentDelegation = delegation;
 			try {
 				team.start();
 			} catch (error) {
 				team.shutdown();
 				server.close();
+				await delegation?.dispose();
+				if (currentDelegation === delegation) currentDelegation = undefined;
 				page = undefined;
 				throw error;
 			}
@@ -297,10 +435,12 @@ const teamExtension: ExtensionFactory = (pi) => {
 	pi.on("cache_warming_decision", () => {
 		if (current?.active) return { action: "stop" };
 	});
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", async () => {
 		closed = true;
 		page?.close();
 		current?.shutdown();
+		await currentDelegation?.dispose();
+		currentDelegation = undefined;
 	});
 };
 

@@ -119,6 +119,12 @@ export interface TeamHost {
 	record(entry: BoardEntry): void;
 	ended(): void;
 	changed?(): void;
+	hasPendingWork?(): boolean;
+	checkClaim?(key: string): void;
+	posted?(author: string, text: string): void;
+	asked?(entry: BoardEntry): void;
+	completed?(summary: string): void;
+	waiting?(reason: "budget" | "idle"): void;
 }
 
 export interface TeamOptions {
@@ -153,6 +159,10 @@ function checkedClaimKey(value: string): string {
 	return key;
 }
 
+export function scopesOverlap(a: string, b: string): boolean {
+	return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
 function checkedClaimNote(value?: string): string | undefined {
 	if (value === undefined) return undefined;
 	const note = value.trim();
@@ -161,7 +171,7 @@ function checkedClaimNote(value?: string): string | undefined {
 	return note;
 }
 
-function normalizeNames(names?: readonly string[]): readonly string[] {
+export function teamNames(names?: readonly string[]): readonly string[] {
 	if (!names?.length) return defaultNames;
 	const unique: string[] = [];
 	for (const raw of names) {
@@ -191,14 +201,14 @@ export class Team {
 	private roundTurns = 0;
 	private nudged = false;
 	private targetedRound = false;
-	private awaitingAnswer = false;
+	private questions: BoardEntry[] = [];
 	private status: "active" | "waiting" | "completed" | "terminated" = "active";
 
 	constructor(goal: string, host: TeamHost, options?: TeamOptions) {
 		this.goal = checkedText(goal);
 		this.host = host;
 		this.humanAuthor = options?.humanAuthor?.trim() || humanAuthor;
-		this.rosterNames = normalizeNames(options?.names);
+		this.rosterNames = teamNames(options?.names);
 		this.founders = this.rosterNames.slice(0, 3);
 		this.ballotTimeoutMs =
 			options?.ballotTimeoutMs && options.ballotTimeoutMs >= 1000 ? options.ballotTimeoutMs : defaultBallotTimeoutMs;
@@ -213,6 +223,10 @@ export class Team {
 		const goal = this.append(this.humanAuthor, "goal", this.goal);
 		this.append("System", "lifecycle", `${this.founders.map((name) => `@${name}`).join(", ")} joined.`);
 		this.broadcast(goal);
+	}
+
+	get pendingQuestions(): readonly BoardEntry[] {
+		return this.questions;
 	}
 
 	/** The board still accepts Human input, including after a completion vote. */
@@ -343,6 +357,7 @@ export class Team {
 			this.pauseAll();
 			this.status = "waiting";
 			this.nudged = true;
+			this.host.waiting?.("budget");
 			this.append(
 				"System",
 				"lifecycle",
@@ -419,6 +434,15 @@ export class Team {
 		for (const member of this.living) this.notify(member, entry);
 	}
 
+	/** Stop all active work, retaining sessions and claims for an addressed follow-up. */
+	pause(): void {
+		if (!this.running) throw new Error("只能暂停工作中的团队。");
+		this.cancelBallot("Team paused.");
+		this.status = "waiting";
+		this.pauseAll();
+		this.append("System", "lifecycle", "团队已暂停，点名成员或 @all 继续。");
+	}
+
 	private pauseAll(): void {
 		for (const member of this.living) {
 			clearTimeout(this.alarms.get(member.name));
@@ -458,7 +482,7 @@ export class Team {
 	private publish(
 		author: string,
 		message: string,
-		options: { priority?: Priority; summary?: string; targeted?: boolean; urgent?: boolean },
+		options: { priority?: Priority; summary?: string; targeted?: boolean; urgent?: boolean; relay?: boolean },
 	): number {
 		const dm = /^(?:[!！]\s*)?\/dm(?=\s|$)/i.exec(message);
 		const text = dm ? checkedText(message.slice(dm[0].length)) : message;
@@ -469,9 +493,9 @@ export class Team {
 		if (options.urgent && !recipients.length) throw new Error("紧急提醒需要 @名字 或 @all。");
 
 		const isHuman = author === this.humanAuthor;
-		if (isHuman) {
+		if (isHuman || options.relay) {
 			if (!this.active) throw new Error("Team has ended.");
-			this.cancelBallot(`${this.humanAuthor} input changed the context.`);
+			this.cancelBallot(`${author} input changed the context.`);
 		}
 		// A plain note is durable even in a paused round. It must not consume a wake or reset a timer.
 		if (recipients !== "all" && recipients.length === 0) {
@@ -480,10 +504,10 @@ export class Team {
 		}
 
 		const all = recipients === "all";
-		if (isHuman) {
+		if (isHuman || options.relay) {
 			this.targetedRound = !all && (!this.running || this.targetedRound);
 			this.status = "active";
-			this.awaitingAnswer = false;
+			if (isHuman) this.questions = all ? [] : this.questions.filter((q) => !recipients.includes(q.author));
 			this.roundTurns = 0;
 		}
 		this.nudged = false;
@@ -518,9 +542,18 @@ export class Team {
 		this.publish(this.humanAuthor, checkedText(text), options ?? {});
 	}
 
+	/** A secretary can wake peers, but cannot supply Human authorization or answer a pending approval. */
+	relay(text: string): void {
+		const author = this.humanAuthor === "秘书" ? "Org 秘书" : "秘书";
+		this.publish(author, checkedText(text), { relay: true });
+	}
+
 	post(name: string, text: string, priority: Priority = "normal", summary?: string): number {
 		this.member(name);
-		return this.publish(name, checkedText(text), { priority, summary });
+		const seq = this.publish(name, checkedText(text), { priority, summary });
+		const entry = this.entries[seq - 1];
+		if (entry.kind === "message") this.host.posted?.(name, entry.text);
+		return seq;
 	}
 
 	// Preserve the original author for filters, routing and the append-only transcript.
@@ -575,16 +608,12 @@ export class Team {
 				if (existing.key === normalizedKey && existing.note === normalizedNote) return existing;
 				continue;
 			}
-			if (
-				existing.key !== normalizedKey &&
-				!existing.key.startsWith(`${normalizedKey}/`) &&
-				!normalizedKey.startsWith(`${existing.key}/`)
-			)
-				continue;
+			if (!scopesOverlap(existing.key, normalizedKey)) continue;
 			this.trace({ event: "conflict", name, key: normalizedKey, owner: existing.owner });
 			const reason = existing.note ? ` (${existing.note})` : "";
 			throw new Error(`Scope "${existing.key}" is already claimed by @${existing.owner}${reason}.`);
 		}
+		this.host.checkClaim?.(normalizedKey);
 		const claim: Claim = {
 			key: normalizedKey,
 			owner: name,
@@ -708,8 +737,10 @@ export class Team {
 		const text = checkedText(question);
 		if (this.recipients(text, name).length) throw new Error("Use post for mentions, not a public question.");
 		if (this.consensus.proposal?.kind === "complete") this.cancelBallot(`Waiting for ${this.humanAuthor} input.`);
-		this.awaitingAnswer = true;
-		this.append(name, "message", text);
+		const entry = this.append(name, "message", text);
+		this.questions = [...this.questions, entry];
+		this.host.asked?.(entry);
+		this.emitChange();
 	}
 
 	settled(name: string, interrupted = false): void {
@@ -722,10 +753,23 @@ export class Team {
 		this.checkIdle();
 	}
 
+	/** Delegating more work invalidates a completion ballot, even if voting already began. */
+	workChanged(): void {
+		if (this.consensus.proposal?.kind === "complete" && this.host.hasPendingWork?.())
+			this.cancelBallot("Delegated work is still running.");
+	}
+
 	private checkIdle(): void {
-		if (!this.running || this.consensus.proposal || !this.living.every((member) => member.state === "idle")) return;
-		if (this.awaitingAnswer || this.nudged || this.targetedRound) {
+		if (
+			!this.running ||
+			this.consensus.proposal ||
+			this.host.hasPendingWork?.() ||
+			!this.living.every((member) => member.state === "idle")
+		)
+			return;
+		if (this.questions.length || this.nudged || this.targetedRound) {
 			this.status = "waiting";
+			if (!this.questions.length && !this.targetedRound) this.host.waiting?.("idle");
 			this.append(
 				"System",
 				"lifecycle",
@@ -781,6 +825,7 @@ export class Team {
 	private depart(member: Member, reason: NonNullable<Member["departure"]>): void {
 		this.cancelBallot("Membership changed.");
 		member.departure = reason;
+		this.questions = this.questions.filter((q) => q.author !== member.name);
 		this.remove(member);
 		const message =
 			reason === "dismissed" ? `${this.humanAuthor} 已辞退 @${member.name}。` : `@${member.name} 已主动离职。`;
@@ -802,7 +847,8 @@ export class Team {
 	}
 
 	propose(name: string, kind: "decision" | "complete", text: string): void {
-		if (kind === "complete" && this.awaitingAnswer)
+		if (kind === "complete" && this.host.hasPendingWork?.()) throw new Error("Delegated work is still running.");
+		if (kind === "complete" && this.questions.length)
 			throw new Error(`Waiting for ${this.humanAuthor} input. Continue unblocked work or idle.`);
 		this.nudged = false;
 		const opening = this.consensus.propose(
@@ -866,6 +912,7 @@ export class Team {
 				"lifecycle",
 				"Team completed this round. Mention a member or @all to continue, or /team stop to close.",
 			);
+			this.host.completed?.(result.text);
 		} else if (result.kind === "round") {
 			this.openRound(entry);
 		} else if (result.kind !== "cancelled") {

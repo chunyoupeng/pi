@@ -1,11 +1,10 @@
-// Runs one subagent: a fresh in-process Agent with its own context, tools, and system prompt.
-import { Agent, type ThinkingLevel } from "@earendil-works/pi-agent-core";
+// Runs one subagent in a fresh, in-memory session with its own context, tools, and system prompt.
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
-import { convertToLlm } from "../../core/messages.ts";
+import { createChildSession } from "../../core/child-session.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
-import { buildSystemPrompt, type NormalizedBuildSystemPromptOptions } from "../../core/system-prompt.ts";
-import { createToolDefinition, type ToolDef } from "../../core/tools/index.ts";
-import { wrapToolDefinition } from "../../core/tools/tool-definition-wrapper.ts";
+import type { Settings } from "../../core/settings-manager.ts";
+import type { NormalizedBuildSystemPromptOptions } from "../../core/system-prompt.ts";
 import { getSubagentPrompt, type SubagentDefinition } from "./agents.ts";
 import type { SubagentOutcome } from "./types.ts";
 
@@ -22,6 +21,7 @@ export interface RunSubagentInput {
 	model: Model<Api>;
 	thinkingLevel: ThinkingLevel;
 	modelRegistry: ModelRegistry;
+	settings: Settings;
 	promptContext: SubagentPromptContext | undefined;
 	signal: AbortSignal;
 	onToolUse: (activity: string) => void;
@@ -31,35 +31,48 @@ export interface RunSubagentInput {
 export async function runSubagent(input: RunSubagentInput): Promise<SubagentOutcome> {
 	if (input.signal.aborted) return { kind: "stopped" };
 
-	const tools = input.definition.tools.map((name) => createToolDefinition(name, input.cwd));
-	const agent = new Agent({
-		initialState: {
-			systemPrompt: buildSubagentSystemPrompt(input, tools),
-			model: input.model,
-			thinkingLevel: input.thinkingLevel,
-			tools: tools.map((tool) => wrapToolDefinition(tool)),
-			messages: [],
+	const session = createChildSession({
+		cwd: input.cwd,
+		model: input.model,
+		thinkingLevel: input.thinkingLevel,
+		modelRegistry: input.modelRegistry,
+		tools: input.definition.tools,
+		// One-shot tasks report failures immediately unless the host explicitly enables retries.
+		settings: { ...input.settings, retry: { enabled: false, ...input.settings.retry } },
+		prompt: {
+			appendSystemPrompt: [
+				input.promptContext?.appendSystemPrompt,
+				`<subagent>\n${getSubagentPrompt(input.definition)}\n</subagent>`,
+			]
+				.filter(Boolean)
+				.join("\n\n"),
+			contextFiles: input.promptContext?.contextFiles,
+			skills: input.promptContext?.skills,
 		},
-		convertToLlm,
-		streamFn: (model, context, options) => input.modelRegistry.streamSimple(model, context, options),
 	});
 
 	let lastAssistant: AssistantMessage | undefined;
-	agent.subscribe((event) => {
-		if (event.type === "tool_execution_start") {
+	session.subscribe((event) => {
+		if (event.type === "agent_start" && input.signal.aborted) {
+			// Stop can arrive during prompt preflight, before the run is abortable.
+			session.agent.abort();
+		} else if (event.type === "tool_execution_start") {
 			input.onToolUse(describeToolCall(event.toolName, event.args));
 		} else if (event.type === "message_end" && event.message.role === "assistant") {
 			lastAssistant = event.message;
 		}
 	});
 
-	const abort = (): void => agent.abort();
+	const abort = (): void => void session.abort();
 	input.signal.addEventListener("abort", abort, { once: true });
 	try {
-		// Agent.prompt reports provider and loop failures as an error assistant message, never by rejecting.
-		await agent.prompt(input.prompt);
+		await session.prompt(input.prompt, { expandPromptTemplates: false });
+	} catch (error) {
+		if (input.signal.aborted) return { kind: "stopped" };
+		return { kind: "failed", error: error instanceof Error ? error.message : String(error) };
 	} finally {
 		input.signal.removeEventListener("abort", abort);
+		session.dispose();
 	}
 
 	if (input.signal.aborted || lastAssistant?.stopReason === "aborted") return { kind: "stopped" };
@@ -73,25 +86,6 @@ export async function runSubagent(input: RunSubagentInput): Promise<SubagentOutc
 		.join("\n")
 		.trim();
 	return { kind: "completed", report: report || "(The subagent finished without a final message.)" };
-}
-
-function buildSubagentSystemPrompt(input: RunSubagentInput, tools: readonly ToolDef[]): string {
-	const toolSnippets: Record<string, string> = {};
-	const toolGuidelines: Record<string, string[]> = {};
-	for (const tool of tools) {
-		if (tool.promptSnippet) toolSnippets[tool.name] = tool.promptSnippet;
-		if (tool.promptGuidelines) toolGuidelines[tool.name] = [...tool.promptGuidelines];
-	}
-	return buildSystemPrompt({
-		cwd: input.cwd,
-		selectedTools: tools.map((tool) => tool.name),
-		toolSnippets,
-		toolGuidelines,
-		appendSystemPrompt: input.promptContext?.appendSystemPrompt,
-		contextFiles: input.promptContext?.contextFiles,
-		skills: input.promptContext?.skills,
-		sections: { subagent: getSubagentPrompt(input.definition) },
-	});
 }
 
 /** A short activity label for a tool call; `args` is model output whose fields differ per tool. */

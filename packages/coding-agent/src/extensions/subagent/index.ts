@@ -171,6 +171,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			model: choice.model,
 			thinkingLevel: choice.thinkingLevel,
 			modelRegistry: ctx.modelRegistry,
+			settings: pi.getSettings(),
 			promptContext,
 			signal: run.controller.signal,
 			onToolUse: (activity) => {
