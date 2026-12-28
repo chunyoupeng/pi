@@ -51,9 +51,9 @@ export async function serveTeam(team: Team) {
 			req.on("close", () => {
 				clients.delete(res);
 			});
-		} else if (req.method === "POST" && path === `${prefix}message`) {
+		} else if (req.method === "POST" && (path === `${prefix}message` || path === `${prefix}dismiss`)) {
 			if (!isSameOriginJson(req, host)) return res.writeHead(403).end();
-			void receive(req, res, team);
+			void receive(req, res, team, path === `${prefix}dismiss` ? "dismiss" : "message");
 		} else if (req.method === "POST" && path === `${prefix}stop`) {
 			if (!isSameOriginJson(req, host)) return res.writeHead(403).end();
 			if (!team.active) return res.writeHead(409).end();
@@ -89,7 +89,12 @@ function isSameOriginJson(req: IncomingMessage, host: string): boolean {
 	return req.headers.origin === `http://${host}` && req.headers["content-type"]?.split(";")[0] === "application/json";
 }
 
-async function receive(req: IncomingMessage, res: ServerResponse, team: Team): Promise<void> {
+async function receive(
+	req: IncomingMessage,
+	res: ServerResponse,
+	team: Team,
+	action: "message" | "dismiss",
+): Promise<void> {
 	try {
 		let body = "";
 		req.setEncoding("utf8");
@@ -101,16 +106,16 @@ async function receive(req: IncomingMessage, res: ServerResponse, team: Team): P
 			}
 		}
 		const data: unknown = JSON.parse(body);
-		if (!data || typeof data !== "object" || !("text" in data) || typeof data.text !== "string") {
-			res.writeHead(400).end();
+		if (!data || typeof data !== "object") return void res.writeHead(400).end();
+		if (!team.active) return void res.writeHead(409).end();
+		if (action === "dismiss") {
+			if (!("name" in data) || typeof data.name !== "string" || !data.name) return void res.writeHead(400).end();
+			res.writeHead(team.dismiss(data.name) ? 204 : 409).end();
 			return;
 		}
+		if (!("text" in data) || typeof data.text !== "string") return void res.writeHead(400).end();
 		const targeted = "targeted" in data && data.targeted === true;
-		if (!team.active) {
-			res.writeHead(409).end();
-			return;
-		}
-		team.human(data.text, { targeted });
+		team.human(data.text, { targeted, urgent: "urgent" in data && data.urgent === true });
 		res.writeHead(204).end();
 	} catch {
 		res.writeHead(400).end();

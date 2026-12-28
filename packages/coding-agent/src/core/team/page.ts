@@ -71,7 +71,11 @@ header h1 { border-left: 1px solid var(--line); padding-left: 16px; margin-left:
 #status[data-status=active] { color: var(--accent); background: var(--tint); padding: 5px 13px }
 [data-state=running] .state { color: var(--accent) }
 #status[data-status=offline], #error { color: var(--error) }
-[data-state=sleeping] .state { color: var(--violet) }
+[data-state=sleeping] .state, [data-state=resting] .state { color: var(--violet) }
+[data-state=stalled] .state { color: var(--error) }
+[data-state=stalled] .face { outline: 2px solid var(--error); outline-offset: 2px }
+.member[data-state=stalled] .face::before { transform: rotate(-12deg) }
+body.resting #status { color: var(--violet); background: color-mix(in srgb, var(--violet) 10%, var(--surface)) }
 main { display: grid; grid-template-columns: clamp(270px, 24vw, 330px) minmax(0, 1fr); gap: 22px }
 aside { display: flex; flex-direction: column; gap: 18px; min-height: 0 }
 .mission, .panel, .board, dialog {
@@ -81,6 +85,13 @@ aside { display: flex; flex-direction: column; gap: 18px; min-height: 0 }
 	position: relative; overflow: hidden; padding: 24px; flex: none; color: #fff; border: 0;
 	background: radial-gradient(ellipse at top right, #2a726e, transparent 78%), #162e38;
 }
+.mission .night, .resting .mission .orbit { display: none }
+.resting .mission { background: radial-gradient(ellipse at 92% 8%, #514c80, transparent 78%), #202a46 }
+.resting .mission .night { display: block; width: 108px; right: 4px; top: 0; opacity: 1 }
+.resting .label { color: #e0d9ff }
+#rest { display: flex; align-items: center; gap: 6px; margin-top: 14px; border-top: 1px solid #ffffff28; padding-top: 10px; color: #e6e1ff; font-size: 12px }
+#rest button { flex: none; margin-left: auto; font-weight: 600; color: white }
+#rest button:hover { text-decoration: underline }
 .label { font-size: 12px; font-weight: 600; letter-spacing: .14em; color: #a6eade; margin-bottom: 16px }
 .mission svg { position: absolute; top: -15px; right: -18px; width: 140px; color: #b1eeda; opacity: .7 }
 #goal { font-size: 18px; font-weight: 550; line-height: 1.55; max-height: 24dvh; overflow: auto; position: relative }
@@ -154,7 +165,27 @@ summary { padding: 4px 10px }
 .face[data-look='4']::after { width: 40%; left: 30%; top: -8% }
 .face[data-look='5'] { --tint: #e9abbf; border-radius: 32% 46% }
 .face[data-look='5']::after { left: 12%; border-radius: 25% }
-[data-state=sleeping] .face::before, [data-state=killed] .face::before { transform: scaleY(.21) }
+[data-state=killed] .face::before { transform: scaleY(.21) }
+:is([data-state=sleeping],[data-state=resting]) .face::before {
+	left: 23%; top: 47%; width: 22%; height: 10%; background: transparent; border-radius: 0 0 1em 1em;
+	box-shadow: 0 .12em currentColor, .9em .12em var(--tint), .9em .24em currentColor;
+}
+.doze { display: none; position: absolute; inset: 0; pointer-events: none }
+:is([data-state=sleeping],[data-state=resting]) .doze { display: block }
+.doze::before { content: ''; position: absolute; left: 45%; top: 72%; width: .3em; height: .22em; border-radius: 50%; background: currentColor; box-shadow: -.78em -.14em .12em .08em #cc545242, .78em -.14em .12em .08em #cc545242 }
+.doze::after { content: 'z'; position: absolute; right: -.12em; top: -.5em; color: var(--violet); font: bold 1em/1 var(--mono); text-shadow: .43em -.42em var(--violet) }
+.unread { position: absolute; bottom: -.28em; right: -.4em; color: var(--surface); background: var(--accent); border-radius: 12px; padding: 1px 4px; border: 2px solid var(--surface); font: bold 10px/1.2 var(--mono) }
+.letter { pointer-events: none; position: fixed; z-index: 6; border: 2px solid var(--surface); border-radius: 5px; width: 22px; height: 16px; background: var(--violet); box-shadow: 0 2px 8px #19233030 }
+.letter::after { content: ''; position: absolute; inset: 0; background: var(--surface); clip-path: polygon(0 0, 50% 52%, 100% 0, 100% 18%, 50% 72%, 0 18%) }
+@media (prefers-reduced-motion: no-preference) {
+	:is([data-state=sleeping],[data-state=resting]) .face { transform-origin: bottom; animation: breathe 3.8s ease-in-out infinite }
+	.doze::after { animation: drift 3.8s ease-in-out infinite }
+	.member-wrap:nth-child(even) .doze::after { animation-delay: -1.4s }
+	.night .stars { animation: twinkle 4s ease-in-out infinite }
+	@keyframes breathe { 50% { transform: scale(1.04,.91) rotate(-4deg) } }
+	@keyframes drift { 0%,100% { opacity: 0; transform: translate(-4px,5px) scale(.7) } 30%,70% { opacity: 1 } 90%,100% { transform: translate(3px,-3px) } 90% { opacity: 0 } }
+	@keyframes twinkle { 50% { opacity: .36 } }
+}
 @media (prefers-reduced-motion: no-preference) {
 	[data-state=running] .face { animation: float 3s ease-in-out infinite }
 	[data-state=running] .face::before, [data-state=idle] .face::before { animation: blink 5s infinite }
@@ -198,16 +229,29 @@ summary { padding: 4px 10px }
 #targeted[aria-pressed=true] { color: var(--accent); background: var(--tint); border-color: transparent; font-weight: 600 }
 .board { display: flex; flex-direction: column; min-height: 0; overflow: hidden }
 .board .heading { padding: 17px var(--pad); border-bottom: 1px solid var(--line); flex-wrap: wrap }
-.search, select, .icon, #recent {
+.search, select, .icon, #noise, #recent {
 	height: 34px; border-radius: 9px; color: var(--muted); font-size: 13px;
 }
-.search, select, #recent { border: 1px solid var(--line); background: var(--surface); padding: 0 9px }
+.search, select, #noise, #recent { border: 1px solid var(--line); background: var(--surface); padding: 0 9px }
 .search { margin-left: auto; flex: 1; min-width: 70px; max-width: 220px; gap: 7px; background: var(--soft) }
 .search input { width: 100%; color: var(--ink) }
 .search input:focus-visible, textarea:focus-visible { outline: none }
 .search:focus-within, .compose:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--tint) }
 .icon { display: grid; place-items: center; width: 34px }
-#recent[aria-pressed=true], #author:has(option:checked:not([value=""])) { color: var(--accent); background: var(--tint); border-color: transparent }
+#noise[aria-pressed=true], #recent[aria-pressed=true], #author:has(option:checked:not([value=""])) { color: var(--accent); background: var(--tint); border-color: transparent }
+#scope { gap: 8px; padding: 7px var(--pad); background: var(--soft); border-bottom: 1px solid var(--line) }
+#viewer { height: 27px; max-width: 40%; font-size: 12px; font-weight: 600; color: var(--ink); padding-inline: 5px; flex: none }
+#legend { font-size: 12px; color: var(--muted); line-height: 1.5 }
+.access { font-size: 11px; font-weight: 500; color: var(--muted); border-radius: 6px; padding: 1px 6px; background: var(--soft) }
+[data-access=all] .access, [data-access=mine] .access { color: var(--accent); background: var(--tint) }
+[data-access=private] .access { color: var(--violet); background: color-mix(in srgb, var(--violet) 10%, var(--surface)) }
+[data-access=locked] .access { border: 1px dashed var(--line) }
+article.route { align-items: center; font-size: 13px; padding-block: 10px }
+article.route .face, article.route .initial { font-size: 9px }
+article .row { flex-wrap: wrap; gap: 4px 9px }
+article .face { cursor: pointer }
+article .face:hover { outline: 2px solid var(--accent); outline-offset: 2px }
+#scopeButton { margin-left: auto; font-size: 14px; color: var(--accent); font-weight: 600 }
 #proposal { background: var(--tint); padding: 12px var(--pad); max-height: 25%; overflow: auto; font-size: 14px }
 #vote { color: var(--accent); font-size: 13px }
 #feed { flex: 1; min-height: 0; position: relative }
@@ -276,6 +320,9 @@ dialog .row { gap: 16px }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 12px 24px; border-top: 1px solid var(--line); padding: 20px 0; margin-top: 22px }
 dd { margin: 0; font-size: 14px; white-space: pre-wrap }
 #only { color: var(--accent); font-size: 14px; font-weight: 600 }
+#dismissal { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted) }
+#dismiss { color: var(--error); font-weight: 600; padding: 6px 0 }
+#dismiss:hover { text-decoration: underline }
 @media (max-width: 940px) {
 	:root { --pad: 16px }
 	main { gap: 14px; grid-template-columns: 240px minmax(0, 1fr) }
@@ -292,6 +339,13 @@ dd { margin: 0; font-size: 14px; white-space: pre-wrap }
 	.mission { padding: 10px 14px; display: flex; gap: 12px; align-items: baseline; border-radius: 12px }
 	.mission svg, .panel .heading, .member small, #hint span, .claims-panel, #usage { display: none }
 	.quick-at { opacity: 1 }
+	.resting .mission { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; padding-right: 58px }
+	.resting .mission .night { width: 62px; top: 5px; right: 0 }
+	#rest { grid-column: 1/-1; margin: 0; padding: 0; border: 0 }
+	#rest button { margin-left: 6px }
+	#scope { padding-block: 4px }
+	#hint .row { flex-wrap: wrap; gap: 2px 6px }
+	#members { padding-block: 8px 3px }
 	.bubble { left: 8px; top: -12px; max-width: 140px }
 	.label { margin: 0; flex: none; font-size: 11px; letter-spacing: 0 }
 	#goal { font-size: 15px; max-height: 3.1em }
@@ -321,7 +375,9 @@ dd { margin: 0; font-size: 14px; white-space: pre-wrap }
 	.board .heading { justify-content: space-between; padding-block: 7px }
 	.search { order: 1; flex-basis: 100%; max-width: none; height: 30px }
 	#count { margin-right: auto }
-	select, #recent { padding-inline: 6px }
+	select, #noise, #recent { padding-inline: 6px }
+	.controls { gap: 4px }
+	#author { max-width: 88px }
 }
 @media (max-width: 370px) {
 	#count { display: none }
@@ -334,13 +390,13 @@ dd { margin: 0; font-size: 14px; white-space: pre-wrap }
 	.board .heading, form { padding-block: 4px }
 }
 .reading { padding: 0; display: block; max-width: none }
-.reading header, .reading aside, .reading form, .reading #proposal, .reading .heading > :not(.controls), .reading .expand,
+.reading header, .reading aside, .reading #scope, .reading form, .reading #proposal, .reading .heading > :not(.controls), .reading .expand,
 body:not(.reading) .shrink { display: none }
 .reading main { display: block; height: 100% }
 .reading .board { height: 100%; border: 0; border-radius: 0 }
 .reading .heading { position: fixed; bottom: 12px; right: 8px; z-index: 1; border: 0; padding: 0 }
 .reading .controls { background: var(--surface); border: 1px solid var(--line); padding: 3px; gap: 2px; border-radius: 12px; box-shadow: var(--shadow) }
-.reading select, .reading #recent { border: 0 }
+.reading select, .reading #noise, .reading #recent { border: 0 }
 .reading #clear { color: var(--accent); font-size: 12px; padding-inline: 6px }
 body:not(.reading) #clear { display: none }
 .reading #log { padding: 10px max(var(--pad), (100vw - 850px) / 2) 30px }
@@ -364,7 +420,16 @@ body:not(.reading) #clear { display: none }
 	<aside aria-label="团队成员">
 		<section class="mission">
 			<div class="label">团队目标</div>
-			<svg viewBox="0 0 170 84" fill="none" aria-hidden="true">
+			<svg class="night" viewBox="0 0 108 64" aria-hidden="true">
+				<circle cx="73" cy="28" r="25" fill="#ffefb3" opacity=".06"/>
+				<path d="M77 10a18 18 0 1 0 13 28A20 20 0 0 1 77 10" fill="#ffe6a6"/>
+				<g class="stars" fill="#f4eaff">
+					<path d="m35 15 1.5 5 4.5 1.5-4.5 1.5-1.5 5-1.5-5-4.5-1.5 4.5-1.5Z"/>
+					<circle cx="19" cy="31" r="1.5"/><circle cx="47" cy="9" r="1"/><circle cx="96" cy="16" r="2"/>
+					<circle cx="46" cy="40" r="1.5"/><circle cx="88" cy="25" r="1"/>
+				</g>
+			</svg>
+			<svg class="orbit" viewBox="0 0 170 84" fill="none" aria-hidden="true">
 				<g stroke="currentColor" stroke-width=".8" transform="rotate(-18 85 42)">
 					<ellipse cx="85" cy="42" rx="84" ry="22"/>
 					<ellipse cx="85" cy="42" rx="58" ry="35" stroke-dasharray="2 4"/>
@@ -375,6 +440,7 @@ body:not(.reading) #clear { display: none }
 				<circle cx="85" cy="42" r="11" fill="currentColor"/>
 			</svg>
 			<div id="goal" class="md">正在同步…</div>
+			<div id="rest" hidden><span id="restLabel"></span><button type="button" id="composeRest">写消息 →</button></div>
 		</section>
 		<section class="panel">
 			<div class="row heading"><h2>团队成员</h2><span class="count" id="size"></span></div>
@@ -404,6 +470,7 @@ body:not(.reading) #clear { display: none }
 					<option value="彭总">彭总</option>
 					<option value="System">System</option>
 				</select>
+				<button id="noise" aria-pressed="false" title="显示认领和逐票记录">明细</button>
 				<button id="recent" aria-pressed="false" title="只显示最新一条匹配的消息">最新一条</button>
 				<button id="focus" class="icon" aria-label="专注模式" aria-pressed="false" title="专注模式">
 					<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
@@ -412,6 +479,10 @@ body:not(.reading) #clear { display: none }
 					</svg>
 				</button>
 			</div>
+		</div>
+		<div class="row" id="scope">
+			<select id="viewer" aria-label="查看成员可读范围"><option value="">全局视角</option></select>
+			<span id="legend">白板全员可读 · 私信仅显示收件人</span>
 		</div>
 		<section id="proposal" hidden>
 			<div class="row" id="proposal-bar"><strong id="vote"></strong><span id="countdown"></span></div>
@@ -429,8 +500,8 @@ body:not(.reading) #clear { display: none }
 			</div>
 			<div id="hint" hidden>
 				<div class="row">
-					<button id="targeted" type="button" aria-pressed="false" title="切换仅唤醒被 @ 提及的成员或全员唤醒">全员唤醒</button>
-					<small id="hint-text">消息会通知全员</small>
+					<button id="targeted" type="button" aria-pressed="false" title="优先提醒指定成员或全员">紧急提醒</button>
+					<small id="hint-text">留言不提醒 · @ 公开点名 · /dm 私信</small>
 				</div>
 				<span>Enter 发送 · Shift + Enter 换行</span>
 			</div>
@@ -440,20 +511,29 @@ body:not(.reading) #clear { display: none }
 </main>
 <dialog id="detail" aria-labelledby="name">
 	<div class="row">
-		<span class="face" aria-hidden="true"></span>
+		<span class="face" aria-hidden="true"><span class="doze"></span></span>
 		<div><h2 id="name"></h2><span class="state" id="state"></span></div>
 		<button id="close" class="icon" aria-label="关闭">×</button>
 	</div>
 	<dl id="facts"></dl>
 	<div class="row">
 		<button id="mention" class="send"></button>
-		<button id="only">只看该成员</button>
+		<button id="only">只看发帖</button>
+		<button id="scopeButton">查看可读范围</button>
+	</div>
+	<div id="dismissal" hidden>
+		<button type="button" id="dismiss">辞退成员</button>
+		<span id="lastPeer" hidden>最后一名成员不能辞退。如需结束，请停止团队。</span>
 	</div>
 </dialog>
 ${scripts}
 <script>
 const $ = id => document.getElementById(id);
-const states = { running: '工作中', idle: '空闲', sleeping: '休眠', killed: '已退出' };
+const states = { running: '工作中', idle: '待命', sleeping: '定时休眠', resting: '休息中', stalled: '响应停滞', killed: '已退出' };
+const viewer = $('viewer');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let nextWake;
+const routedRows = new Map();
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const roster = new Map();
 const log = $('log'), detail = $('detail'), text = $('text');
@@ -461,15 +541,35 @@ const authorFilter = $('author');
 let humanName = '彭总';
 let lastSeq = 0, matches = 0, query = '', sending = false, hydrated = false;
 let single = false, lastMatch, currentGoal, currentQuestion, currentProposal, currentClaims = [];
-let targetedMode = false, pollInFlight = false, pollQueued = false, pollTimer, stopConfirmTimer;
+let urgentMode = false, pollInFlight = false, pollQueued = false, pollTimer, stopConfirmTimer;
 let mentionRegex = buildMentionRegex();
-const bossReplies = ['收到！', '马上安排！', '立刻去查！', '明白，跟进中'];
-const peerReplies = ['马上看！', '在看在看', '收到！', '来啦！'];
-const pokeReplies = ['叫我？', '在呢！', '有事吩咐？', '随时待命'];
-
-function pick(list, seed) {
-	return list[Math.abs(seed) % list.length];
+function displayState(member) {
+	if (member.state === 'killed') return 'killed';
+	if (member.stalled) return 'stalled';
+	if (member.state === 'idle' && document.body.classList.contains('resting')) return 'resting';
+	return member.state;
 }
+
+function restScene(members, status, proposal) {
+	const living = members.filter(m => m.state !== 'killed');
+	const resting = living.length > 0 && !proposal && status !== 'terminated' && status !== 'offline' &&
+		living.every(m => !m.stalled && (m.state === 'idle' || m.state === 'sleeping'));
+	document.body.classList.toggle('resting', resting);
+	$('rest').hidden = !resting;
+	nextWake = undefined;
+	if (!resting) return;
+	for (const m of living) if (m.wakeAt && (!nextWake || m.wakeAt < nextWake)) nextWake = m.wakeAt;
+	$('restLabel').textContent = status === 'completed' ? '本轮完成 · 全员休息' : '全员休息 · @ 可唤醒';
+	if (nextWake) updateRestClock();
+}
+
+function updateRestClock() {
+	if (!nextWake) return;
+	const left = Math.max(0, Math.ceil((nextWake - Date.now()) / 1000));
+	$('restLabel').textContent = '全员休息 · ' + (left ? Math.floor(left / 60) + ':' + String(left % 60).padStart(2,'0') + ' 后有人醒来' : '等待唤醒');
+}
+
+$('composeRest').onclick = () => text.focus();
 
 function formatTokens(n) {
 	if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
@@ -488,7 +588,7 @@ function statusLabel(status) {
 }
 
 function buildMentionRegex() {
-	const known = [...roster.keys(), humanName, '彭总', 'everyone', '全员', '所有人']
+	const known = [...roster.keys(), humanName, '彭总', 'all', 'everyone', '全员', '所有人']
 		.filter((v, i, arr) => v && arr.indexOf(v) === i)
 		.sort((a, b) => b.length - a.length)
 		.map(name => name.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&'));
@@ -527,21 +627,42 @@ function spotlightMember(name, message) {
 	if (!item) return;
 	clearTimeout(item.spotTimer);
 	item.button.classList.add('spotlight');
-	item.button.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+	item.button.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'instant' : 'smooth' });
 	item.spotTimer = setTimeout(() => item.button.classList.remove('spotlight'), 1800);
-	reactMember(name, 'poked', message || pick(pokeReplies, Date.now()), 'accent', 2600);
+	reactMember(name, 'poked', message || states[displayState(item.member)], 'accent', 2200);
+}
+
+// Animate only live events between visible peers. No body or read receipt travels with the envelope.
+function flyLetter(author, target) {
+	if (reducedMotion.matches || document.hidden || detail.open || document.body.classList.contains('reading')) return;
+	const a = roster.get(author)?.faceEl.getBoundingClientRect();
+	const b = roster.get(target)?.faceEl.getBoundingClientRect();
+	const panel = $('roster').parentElement.getBoundingClientRect();
+	if (!a || !b || ![a,b].every(r => r.width && r.left >= panel.left && r.right <= panel.right && r.top >= panel.top && r.bottom <= panel.bottom)) return;
+	const letter = element('span', 'letter');
+	letter.setAttribute('aria-hidden', 'true');
+	letter.style.left = a.left + a.width / 2 - 11 + 'px';
+	letter.style.top = a.top + a.height / 2 - 8 + 'px';
+	document.body.append(letter);
+	const x = b.left - a.left, y = b.top - a.top;
+	const flight = letter.animate([
+		{ transform: 'scale(.5)', opacity: 0 },
+		{ transform: 'translate(' + (x/2 + (y ? 35 : 0)) + 'px,' + (y/2 - (x ? 16 : 0)) + 'px) rotate(-12deg)', opacity: 1 },
+		{ transform: 'translate(' + x + 'px,' + y + 'px) scale(.75)', opacity: 0 }
+	], { duration: 650, easing: 'ease-in-out' });
+	flight.onfinish = flight.oncancel = () => letter.remove();
 }
 
 function handleEntryReactions(entry) {
 	const { seq, author, kind, text: body, mentions } = entry;
+	if (kind === 'announcement') {
+		if (roster.has(author)) reactMember(author, 'talking', '提醒全员', 'violet');
+		for (const name of roster.keys()) if (name !== author) reactMember(name, 'pinged', '全员提醒 #' + seq, 'violet');
+		return;
+	}
 	if (author === humanName || author === 'Human') {
-		const targets = mentions?.length ? mentions : [...roster.keys()].filter(n => roster.get(n)?.member?.state !== 'killed');
-		targets.forEach((name, idx) => {
-			setTimeout(() => {
-				const reply = mentions?.length ? ('收到' + humanName + '！') : pick(bossReplies, seq + idx);
-				reactMember(name, 'pinged', reply, 'accent');
-			}, idx * 90);
-		});
+		if (!mentions?.length) return;
+		for (const name of mentions) reactMember(name, 'pinged', (kind === 'direct' ? '有私信 #' : '公开点名 #') + seq, 'accent');
 		return;
 	}
 	if (kind === 'claim' && roster.has(author)) {
@@ -554,18 +675,19 @@ function handleEntryReactions(entry) {
 		}
 		return;
 	}
-	if (kind === 'message' && roster.has(author)) {
+	if ((kind === 'message' || kind === 'mention' || kind === 'direct') && roster.has(author)) {
 		if (body.includes('刚刚会话出了点异常')) {
 			reactMember(author, 'oops', '刚刚卡了一下...', 'warn', 5000);
 			return;
 		}
 		if (mentions?.length) {
-			reactMember(author, 'talking', '呼叫 @' + mentions[0], '', 3200);
+			reactMember(author, 'talking', mentions.length === 1 ? '发给 ' + mentions[0] : '发给 ' + mentions.length + ' 人', '', 2600);
 			mentions.forEach((target, idx) => {
+				if (kind === 'direct' && idx < 3) flyLetter(author, target);
 				setTimeout(() => {
-					const reply = idx === 0 ? ('收到 @' + author) : pick(peerReplies, seq + idx);
+					const reply = author + (kind === 'direct' ? ' 的私信 #' : ' 点名 #') + seq;
 					reactMember(target, 'pinged', reply, 'accent');
-				}, 140 + idx * 110);
+				}, reducedMotion.matches ? 0 : 480 + idx * 60);
 			});
 		} else {
 			reactMember(author, 'talking', '同步了进展', '', 2800);
@@ -665,7 +787,7 @@ function renderTokens(parent, tokens) {
 						const chip = element('mark', 'mention-chip', part);
 						const targetName = part.slice(1);
 						if (roster.has(targetName)) {
-							chip.title = '点击查看 ' + targetName + ' 的反应';
+							chip.title = '定位 ' + targetName;
 							chip.onclick = () => spotlightMember(targetName);
 						}
 						parent.append(chip);
@@ -751,10 +873,14 @@ function face(look) {
 
 function showMember(name) {
 	const { member, look } = roster.get(name);
-	detail.dataset.state = member.state;
+	detail.dataset.state = displayState(member);
 	detail.querySelector('.face').dataset.look = look;
 	$('name').textContent = name;
-	$('state').textContent = states[member.state];
+	$('state').textContent = member.departure ? '已离职' : states[detail.dataset.state];
+	$('dismissal').hidden = member.state === 'killed' || text.disabled;
+	$('dismiss').hidden = $('members').childElementCount <= 1;
+	$('lastPeer').hidden = !$('dismiss').hidden;
+	$('scopeButton').hidden = member.state === 'killed';
 	const facts = $('facts');
 	facts.replaceChildren();
 	function fact(label, value) {
@@ -772,7 +898,9 @@ function showMember(name) {
 	}
 	fact('来源', member.parent ? '@' + member.parent : '初始成员');
 	fact('子成员', member.children);
-	fact('白板已读至', '#' + member.offset);
+	fact('白板已取至', '#' + member.offset + (member.nextStart ? '（下一条未取完）' : ''));
+	fact('未打开提醒', String(member.unopened));
+	fact('最近会话活动', new Date(member.lastProgress).toLocaleTimeString('zh-CN'));
 	$('mention').hidden = member.state === 'killed' || text.disabled || sending;
 	$('mention').disabled = text.value.length - (text.selectionEnd - text.selectionStart) + name.length + 2 > text.maxLength;
 	$('mention').textContent = '@' + name;
@@ -780,6 +908,31 @@ function showMember(name) {
 }
 
 $('close').onclick = () => detail.close();
+$('dismiss').onclick = async () => {
+	const name = $('name').textContent;
+	if (!confirm('确认辞退 ' + name + '？将停止该成员、释放认领并取消当前投票。白板记录会保留，并标注“已离职”。')) return;
+	const button = $('dismiss');
+	button.disabled = true;
+	try {
+		const response = await fetch('dismiss', {
+			method: 'POST', headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ name }), signal: AbortSignal.timeout(10000)
+		});
+		if (response.status === 409) throw new Error('成员状态已变化或只剩最后一人。');
+		if (!response.ok) throw new Error('HTTP ' + response.status);
+		if ($('name').textContent === name) detail.close();
+	} catch (error) {
+		alert('辞退失败：' + error.message);
+	} finally {
+		button.disabled = false;
+		schedulePoll(0);
+	}
+};
+$('scopeButton').onclick = () => {
+	viewer.value = $('name').textContent;
+	detail.close();
+	updateScope();
+};
 $('only').onclick = () => {
 	authorFilter.value = $('name').textContent;
 	detail.close();
@@ -789,7 +942,7 @@ $('mention').onclick = () => {
 	const name = $('name').textContent;
 	detail.close();
 	insertMention(name);
-	reactMember(name, 'poked', pick(pokeReplies, Date.now()), 'accent', 2600);
+	reactMember(name, 'poked', '已选中 · 尚未发送', 'accent', 1900);
 };
 
 function updateClaims(claims) {
@@ -828,7 +981,7 @@ function updateCountdown() {
 	const ss = String(left % 60).padStart(2, '0');
 	el.textContent = (currentProposal.extended ? '审校中已顺延 · ' : '本轮剩余 ') + mm + ':' + ss;
 }
-setInterval(updateCountdown, 1000);
+setInterval(() => { updateCountdown(); updateRestClock(); }, 1000);
 
 function updateRoster(members) {
 	let changed = false;
@@ -841,6 +994,8 @@ function updateRoster(members) {
 			const button = element('button', 'row member');
 			button.type = 'button';
 			const faceEl = face(look);
+			const badge = element('span', 'unread');
+			faceEl.append(element('span', 'doze'), badge);
 			const label = element('span', '');
 			label.append(element('strong', '', name), element('small', ''));
 			const stateEl = element('span', 'state');
@@ -852,33 +1007,72 @@ function updateRoster(members) {
 			quickAt.setAttribute('aria-label', '快速 @' + name);
 			quickAt.onclick = () => {
 				insertMention(name);
-				reactMember(name, 'poked', pick(pokeReplies, Date.now()), 'accent', 2600);
+				reactMember(name, 'poked', '已选中 · 尚未发送', 'accent', 1900);
 			};
 			const bubble = element('div', 'bubble');
 			bubble.setAttribute('aria-hidden', 'true');
 			wrap.append(button, quickAt, bubble);
-			roster.set(name, { look, wrap, button, faceEl, stateEl, quickAt, bubble });
-			authorFilter.add(new Option(name, name));
+			const option = new Option(name + ' 视角', name);
+			viewer.add(option);
+			roster.set(name, { look, wrap, button, faceEl, stateEl, quickAt, bubble, badge, option });
+			const authorOption = new Option(name, name);
+			authorFilter.add(authorOption);
+			roster.get(name).authorOption = authorOption;
 		}
 		const item = roster.get(name);
 		const { wrap, button, stateEl, quickAt } = item;
 		const group = state === 'killed' ? $('departed') : $('members');
 		if (wrap.parentNode !== group) group.append(wrap);
-		if (item.member?.state !== state) {
-			button.dataset.state = state;
-			stateEl.textContent = states[state];
-			quickAt.hidden = state === 'killed';
+		const previous = item.member;
+		const mode = displayState(member);
+		button.dataset.state = mode;
+		stateEl.textContent = member.departure ? '已离职' : states[mode];
+		if (member.departure && !previous?.departure) {
+			item.authorOption.textContent = name + '（已离职）';
+			for (const row of log.querySelectorAll('article')) {
+				if (row.dataset.author === name) row.querySelector('.byline').textContent = item.authorOption.textContent;
+			}
 		}
-		if (item.member?.activity !== activity) button.querySelector('small').textContent = activity || '';
+		item.option.disabled = quickAt.hidden = state === 'killed';
+		if (state === 'killed' && viewer.value === name) {
+			viewer.value = '';
+			updateScope();
+		}
+		item.badge.hidden = !member.unopened || state === 'killed';
+		item.badge.textContent = member.unopened > 99 ? '99+' : String(member.unopened);
+		button.querySelector('small').textContent = member.wakeAt ? '唤醒 ' + clock.format(member.wakeAt) :
+			[activity,member.unopened ? member.unopened + ' 条未打开' : ''].filter(Boolean).join(' · ');
 		item.member = member;
+		if (previous && previous.state !== 'running' && mode === 'running') reactMember(name, 'awake', '开始工作', 'accent', 1800);
+		if (member.stalled && !previous?.stalled) reactMember(name, 'oops', '响应停滞', 'warn');
 	}
 	$('size').textContent = $('members').childElementCount;
 	const archived = $('departed').childElementCount;
 	$('archive').hidden = !archived;
-	$('archived').textContent = '已退出 · ' + archived;
+	$('archived').textContent = ($('members').childElementCount ? '已离职 · ' : '已退出 · ') + archived;
 	if (changed) mentionRegex = buildMentionRegex();
 	if (detail.open) showMember($('name').textContent);
 }
+
+function markAccess(row, entry) {
+	const name = viewer.value;
+	const addressed = entry.mentions.includes(name);
+	if (entry.kind === 'mention') {
+		const who = name ? (addressed ? '已点名' : '未点名') + name : '仅提醒 ' + entry.mentions.join('、');
+		row.dataset.access = addressed ? 'mine' : 'public';
+		row.querySelector('.access').textContent = '全员可读 · ' + who;
+		return;
+	}
+	const allowed = addressed || name === entry.author;
+	row.dataset.access = !name ? 'private' : allowed ? 'mine' : 'locked';
+	row.querySelector('.access').textContent = !name ? '仅收发双方可读' : name + (allowed ? '可读' : '不可读');
+}
+
+function updateScope() {
+	$('legend').textContent = viewer.value ? '标注可读范围与点名对象 · 不代表已读' : '白板全员可读 · 私信仅显示收件人';
+	for (const [row,entry] of routedRows) markAccess(row, entry);
+}
+viewer.onchange = updateScope;
 
 function appendEntry(entry) {
 	const { seq, author, kind, text: body, time } = entry;
@@ -887,18 +1081,45 @@ function appendEntry(entry) {
 	const row = element('article', cls);
 	const authorInfo = roster.get(author);
 	const icon = authorInfo ? face(authorInfo.look) : element('span', 'initial', author[0]);
+	if (authorInfo) {
+		icon.removeAttribute('aria-hidden');
+		icon.setAttribute('aria-label', '查看 ' + author + ' 详情');
+		icon.setAttribute('role','button');
+		icon.tabIndex = 0;
+		icon.onclick = () => showMember(author);
+		icon.onkeydown = event => {
+			if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); showMember(author); }
+		};
+	}
 	const bodyEl = element('div', '');
 	const heading = element('div', 'row');
 	const date = new Date(time);
 	const timestamp = element('time', '', clock.format(date));
 	timestamp.dateTime = date.toISOString();
 	timestamp.title = date.toLocaleString('zh-CN');
-	heading.append(element('strong', '', author), timestamp, element('span', 'count', '#' + seq));
-	const message = element('div', 'md');
-	markdown(message, body);
-	bodyEl.append(heading, message);
+	heading.append(element('strong', 'byline', authorInfo?.authorOption.textContent ?? author), timestamp);
+	if (kind === 'direct') {
+		row.classList.add('route');
+		heading.append(element('span','access'),element('span','',body));
+		routedRows.set(row, entry);
+	} else if (kind === 'mention') {
+		heading.append(element('span', 'access'));
+		routedRows.set(row, entry);
+	} else if (kind === 'announcement' || kind === 'message' || kind === 'goal') {
+		row.dataset.access = kind === 'announcement' ? 'all' : 'public';
+		heading.append(element('span','access',kind === 'announcement' ? '全员可读 · 全员提醒' : kind === 'message' ? '全员可读 · 不提醒' : '全员可读'));
+	}
+	heading.append(element('span', 'count', '#' + seq));
+	bodyEl.append(heading);
+	if (kind !== 'direct') {
+		const message = element('div', 'md');
+		markdown(message, body);
+		bodyEl.append(message);
+	}
 	row.append(icon, bodyEl);
 	row.dataset.author = author;
+	if (kind === 'direct' || kind === 'mention') markAccess(row, entry);
+	row.dataset.detail = String(kind === 'claim' || (kind === 'consensus' && / voted \(\d+\/\d+\)\.$/.test(body)));
 	row.dataset.search = (heading.textContent + ' ' + body).toLowerCase();
 	applyFilter(row);
 	log.append(row);
@@ -907,7 +1128,8 @@ function appendEntry(entry) {
 }
 
 function applyFilter(row) {
-	row.hidden = (authorFilter.value !== '' && row.dataset.author !== authorFilter.value)
+	row.hidden = (!query && !authorFilter.value && $('noise').getAttribute('aria-pressed') !== 'true' && row.dataset.detail === 'true')
+		|| (authorFilter.value !== '' && row.dataset.author !== authorFilter.value)
 		|| (query !== '' && !row.dataset.search.includes(query));
 	if (row.hidden) return;
 	if (single && lastMatch) lastMatch.hidden = true;
@@ -946,6 +1168,10 @@ new ResizeObserver(() => {
 }).observe(log);
 log.onscroll = () => { $('latest').hidden = single || atBottom(); };
 $('latest').onclick = toBottom;
+$('noise').onclick = () => {
+	$('noise').setAttribute('aria-pressed',String($('noise').getAttribute('aria-pressed') !== 'true'));
+	filterEntries();
+};
 $('search').oninput = filterEntries;
 authorFilter.onchange = filterEntries;
 function clearSearch() {
@@ -988,29 +1214,43 @@ document.addEventListener('keydown', event => {
 });
 
 function updateSend() {
-	$('send').disabled = text.disabled || sending || !text.value.trim();
+	const value = text.value.trim();
+	const tags = [...value.matchAll(/(?<![\w@])@([^\s@]+)/gu)].map(m => m[1]);
+	const allCount = tags.filter(tag => /^all(?![\w-])/i.test(tag)).length;
+	const everyone = allCount > 0;
+	const mixed = everyone && allCount !== tags.length;
+	const privateMail = /^(?:[!！]\s*)?\/dm(?:\s|$)/i.test(value);
+	const badPrivate = privateMail && (everyone || !tags.length);
+	const invalid = mixed || badPrivate || (urgentMode && !tags.length);
+	const hint = $('hint-text');
+	hint.textContent = badPrivate ? '私信必须 @指定成员，不能 @all' : mixed ? '请分开发送 @all 和点名消息' :
+		urgentMode && !tags.length ? '请加 @名字 或 @all' : privateMail ? '私信 · 仅收发双方可读' :
+		everyone ? '全员可读 · 提醒所有在场成员' : tags.length ? '全员可读 · 仅提醒点名成员' :
+		value ? '全员可读 · 只留在白板，不提醒' : '留言不提醒 · @ 公开点名 · /dm 私信';
+	hint.style.color = invalid ? 'var(--error)' : privateMail ? 'var(--violet)' : '';
+	$('send').textContent = privateMail ? '发私信 ↑' : tags.length ? '公开发送 ↑' : '留言 ↑';
+	$('send').disabled = text.disabled || sending || !value || invalid;
 }
 
 function setStatus(status) {
-	const label = statusLabel(status);
+	const label = status === 'active' && document.body.classList.contains('resting') ? '全员休息' : statusLabel(status);
 	if ($('status').dataset.status === status && $('status').textContent === label) return;
 	$('status').dataset.status = status;
 	$('status').textContent = label;
 	text.disabled = status === 'terminated' || status === 'offline';
 	$('hint').hidden = text.disabled;
 	$('stop').hidden = status === 'terminated' || status === 'offline';
-	text.placeholder = text.disabled ? label : status === 'active' ? '写消息，支持 Markdown 和 @ 提及' : '发送消息，唤醒原团队继续协作';
+	text.placeholder = text.disabled ? label : status === 'active' ? '留言、@名字、@all 或 /dm @名字' : '留言不会唤醒团队，请用 @名字 或 @all';
 	updateSend();
 }
 
 function updateTargetedUi() {
 	const btn = $('targeted');
-	btn.setAttribute('aria-pressed', String(targetedMode));
-	btn.textContent = targetedMode ? '仅唤醒 @' : '全员唤醒';
-	$('hint-text').textContent = targetedMode ? '只唤醒被 @ 成员（未 @ 时默认全员）' : '消息会通知全员';
+	btn.setAttribute('aria-pressed', String(urgentMode));
+	updateSend();
 }
 $('targeted').onclick = () => {
-	targetedMode = !targetedMode;
+	urgentMode = !urgentMode;
 	updateTargetedUi();
 };
 
@@ -1071,9 +1311,10 @@ async function poll() {
 			mentionRegex = buildMentionRegex();
 		}
 		const follow = atBottom();
+		restScene(members,status,proposal);
 		setStatus(status);
-		updateRoster(members);
 		updateClaims(claims);
+		updateRoster(members);
 		updateUsage(usage);
 		if (currentGoal !== goal) {
 			markdown($('goal'), goal);
@@ -1101,6 +1342,7 @@ async function poll() {
 		} else if (follow) toBottom();
 		more = entries.length && lastSeq < latest;
 	} catch {
+		restScene([], 'offline');
 		setStatus('offline');
 	} finally {
 		pollInFlight = false;
@@ -1134,10 +1376,12 @@ $('form').onsubmit = async event => {
 	try {
 		const response = await fetch('message', {
 			method: 'POST', headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ text: text.value.trim(), targeted: targetedMode }), signal: AbortSignal.timeout(15000)
+			body: JSON.stringify({ text: text.value.trim(), urgent: urgentMode }), signal: AbortSignal.timeout(15000)
 		});
 		if (!response.ok) throw new Error('HTTP ' + response.status + ' ' + response.statusText);
 		text.value = '';
+		urgentMode = false;
+		updateTargetedUi();
 		clearSearch();
 	} catch (error) {
 		$('error').textContent = '发送失败：' + error.message;

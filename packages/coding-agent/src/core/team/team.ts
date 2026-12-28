@@ -1,4 +1,6 @@
+import { posix } from "node:path";
 import { Consensus, type Proposal, type Resolution } from "./consensus.ts";
+import { Mailboxes, type Priority, pageBytes, textPage } from "./mail.ts";
 
 const defaultNames = [
 	"小张",
@@ -61,9 +63,14 @@ export interface Member {
 	parent?: string;
 	children: number;
 	state: "running" | "idle" | "sleeping" | "killed";
+	departure?: "retired" | "dismissed";
 	activity?: string;
 	wakeAt?: number;
 	offset: number;
+	nextStart?: number;
+	unopened: number;
+	lastProgress: number;
+	stalled?: boolean;
 	model?: string;
 	thinkingLevel?: string;
 	usage: MemberUsage;
@@ -80,14 +87,33 @@ export interface BoardEntry {
 	seq: number;
 	time: number;
 	author: string;
-	kind: "goal" | "message" | "claim" | "lifecycle" | "consensus" | "system";
+	kind: "goal" | "message" | "mention" | "announcement" | "direct" | "claim" | "lifecycle" | "consensus" | "system";
 	text: string;
 	mentions?: string[];
+	departed?: string;
 }
+
+export type TeamEvent =
+	| { event: "member"; name: string; sessionId: string }
+	| { event: "fetched"; name: string; seq: number; start: number; nextStart?: number }
+	| { event: "queued" | "notified" | "opened" | "skipped"; name: string; seq: number; priority?: Priority }
+	| {
+			event: "read";
+			name: string;
+			from: number;
+			to: number;
+			latest: number;
+			count: number;
+			bytes: number;
+			history: boolean;
+	  }
+	| { event: "stalled" | "resumed" | "retry" | "failed"; name: string; since: number }
+	| { event: "conflict"; name: string; key: string; owner: string };
 
 export interface TeamHost {
 	create(name: string): void;
-	deliver(name: string, text: string): void;
+	deliver(name: string, text: string, entry: BoardEntry, priority: Priority): void;
+	trace?(event: TeamEvent): void;
 	pause(name: string): void;
 	stop(name: string): void;
 	record(entry: BoardEntry): void;
@@ -120,9 +146,10 @@ export function checkedText(value?: string): string {
 	return text;
 }
 
-function checkedClaimKey(value?: string): string {
-	const key = value?.trim();
-	if (!key || key.length > claimKeyLimit) throw new Error(`Claim key must be 1–${claimKeyLimit} characters.`);
+function checkedClaimKey(value: string): string {
+	const key = posix.normalize(value.replaceAll("\\", "/").trim()).replace(/\/$/, "");
+	if (!key || key === "." || key === ".." || key.startsWith("../") || key.length > claimKeyLimit)
+		throw new Error(`Claim key must be 1–${claimKeyLimit} characters.`);
 	return key;
 }
 
@@ -155,6 +182,7 @@ export class Team {
 	private readonly members = new Map<string, Member>();
 	private readonly claims = new Map<string, Claim>();
 	private readonly entries: BoardEntry[] = [];
+	private readonly mail = new Mailboxes();
 	private readonly consensus = new Consensus();
 	private readonly alarms = new Map<string, NodeJS.Timeout>();
 	private ballotTimer?: NodeJS.Timeout;
@@ -162,6 +190,7 @@ export class Team {
 	private ballotExtensions = 0;
 	private roundTurns = 0;
 	private nudged = false;
+	private targetedRound = false;
 	private awaitingAnswer = false;
 	private status: "active" | "waiting" | "completed" | "terminated" = "active";
 
@@ -250,6 +279,8 @@ export class Team {
 			children: 0,
 			state: "running",
 			offset: 0,
+			unopened: 0,
+			lastProgress: Date.now(),
 			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cost: 0 },
 		});
 		try {
@@ -266,7 +297,13 @@ export class Team {
 		return member;
 	}
 
-	private append(author: string, kind: BoardEntry["kind"], text: string, mentions?: string[]): BoardEntry {
+	private append(
+		author: string,
+		kind: BoardEntry["kind"],
+		text: string,
+		mentions?: string[],
+		departed?: string,
+	): BoardEntry {
 		if (!this.active) throw new Error("Team has ended.");
 		const entry: BoardEntry = {
 			seq: this.entries.length + 1,
@@ -275,6 +312,7 @@ export class Team {
 			kind,
 			text,
 			...(mentions?.length ? { mentions } : {}),
+			...(departed ? { departed } : {}),
 		};
 		this.entries.push(entry);
 		this.host.record(entry);
@@ -293,7 +331,7 @@ export class Team {
 	/** Record one assistant turn's usage and pause the team if the per-round turn budget is exhausted. */
 	recordTurn(name: string, usage?: { inputTokens?: number; outputTokens?: number; cost?: number }): boolean {
 		const member = this.members.get(name);
-		if (!member) return false;
+		if (!member || member.state === "killed") return false;
 		member.usage.turns++;
 		if (usage?.inputTokens) member.usage.inputTokens += usage.inputTokens;
 		if (usage?.outputTokens) member.usage.outputTokens += usage.outputTokens;
@@ -308,7 +346,7 @@ export class Team {
 			this.append(
 				"System",
 				"lifecycle",
-				`已达到本轮协作上限（${this.roundTurns}/${this.maxTurnsPerRound} 轮），团队已暂停以控制成本。发送消息即可开启新一轮。`,
+				`已达到本轮协作上限（${this.roundTurns}/${this.maxTurnsPerRound} 轮），团队已暂停以控制成本。用 @名字 或 @all 开启新一轮。`,
 			);
 			return true;
 		}
@@ -326,12 +364,55 @@ export class Team {
 		if (changed) this.emitChange();
 	}
 
+	trace(event: TeamEvent): void {
+		this.host.trace?.(event);
+	}
+
+	progress(name: string): void {
+		const member = this.members.get(name);
+		if (!member || member.state === "killed") return;
+		if (member.stalled) {
+			this.trace({ event: "resumed", name, since: member.lastProgress });
+			member.stalled = false;
+			this.emitChange();
+		}
+		member.lastProgress = Date.now();
+	}
+
+	stalled(name: string): void {
+		const member = this.member(name);
+		member.stalled = true;
+		this.trace({ event: "stalled", name, since: member.lastProgress });
+		this.emitChange();
+	}
+
+	needsNotice(name: string, entry: BoardEntry): boolean {
+		if (entry.kind === "direct" || entry.kind === "mention" || entry.kind === "announcement")
+			return this.mail.unopened(name, entry.seq);
+		return true;
+	}
+
 	private notify(member: Member, entry: BoardEntry): void {
 		this.wake(member.name);
-		// Direct delivery must not skip any older unread board lines.
-		const goal =
-			entry.kind === "lifecycle" && member.offset === 0 ? `${this.humanAuthor}的初始目标：${this.goal}\n` : "";
-		this.host.deliver(member.name, `${goal}Team board #${entry.seq} · ${entry.author}: ${entry.text}`);
+		this.trace({ event: "queued", name: member.name, seq: entry.seq });
+		let prefix = "";
+		if (entry.kind === "lifecycle" && member.parent && entry.text.includes("joined via")) {
+			const instructions = this.entries
+				.filter(
+					(e) =>
+						e.author === this.humanAuthor &&
+						(e.kind === "message" || e.kind === "mention" || e.kind === "announcement"),
+				)
+				.slice(-5);
+			const claims = [...this.claims.values()].map((c) => [c.key, c.owner]);
+			prefix = `${this.humanAuthor}的初始目标：${this.goal}\n最新公开指令编号（先用 read + id 逐条取原文）：${instructions.map((e) => e.seq).join(", ") || "无"}。当前认领：${JSON.stringify(claims)}。旧讨论按需检索，不必从头翻页。\n`;
+		}
+		this.host.deliver(
+			member.name,
+			`${prefix}Team board #${entry.seq} · ${entry.author}: ${entry.text}`,
+			entry,
+			entry.author === this.humanAuthor ? "urgent" : "normal",
+		);
 	}
 
 	private broadcast(entry: BoardEntry): void {
@@ -349,41 +430,139 @@ export class Team {
 		this.alarms.clear();
 	}
 
-	human(text: string, options?: { targeted?: boolean }): void {
-		const message = checkedText(text);
-		if (!this.active) throw new Error("Team has ended.");
-		this.status = "active";
-		this.awaitingAnswer = false;
-		this.roundTurns = 0;
-		this.cancelBallot(`${this.humanAuthor} input changed the context.`);
-		this.nudged = false;
-		const mentioned = this.living.filter((member) => isMentioned(message, member.name));
-		const entry = this.append(
-			this.humanAuthor,
-			"message",
-			message,
-			mentioned.length ? mentioned.map((member) => member.name) : undefined,
-		);
-		if (options?.targeted && mentioned.length > 0) {
-			for (const member of mentioned) this.notify(member, entry);
-		} else {
-			this.broadcast(entry);
+	private recipients(message: string, sender: string): string[] | "all" {
+		let all = false;
+		let named = false;
+		const targets = new Set<string>();
+		if (!/(?:^|[^\w@])@/.test(message)) return [];
+		const names = [...this.rosterNames].sort((a, b) => b.length - a.length);
+		for (const match of message.matchAll(/(?<![\w@])@([^\s@]+)/gu)) {
+			if (/^all(?![\w-])/i.test(match[1])) {
+				if (this.rosterNames.some((name) => name.toLowerCase() === "all"))
+					throw new Error("@all conflicts with a member name.");
+				all = true;
+				continue;
+			}
+			named = true;
+			const target = names.find((name) => isMentioned(`@${match[1]}`, name));
+			if (!target) throw new Error("Unknown @ recipient. Use a living member's exact name.");
+			this.member(target);
+			if (target !== sender) targets.add(target);
 		}
+		if (all && named) throw new Error("不能混用 @all 和指定成员，请分开发送。");
+		if (all) return "all";
+		if (!targets.size) throw new Error("Specify another living @ recipient.");
+		return [...targets];
 	}
 
-	post(name: string, text: string): number {
-		this.member(name);
-		const message = checkedText(text);
+	private publish(
+		author: string,
+		message: string,
+		options: { priority?: Priority; summary?: string; targeted?: boolean; urgent?: boolean },
+	): number {
+		const dm = /^(?:[!！]\s*)?\/dm(?=\s|$)/i.exec(message);
+		const text = dm ? checkedText(message.slice(dm[0].length)) : message;
+		const recipients = this.recipients(text, author);
+		const direct = !!dm || options.targeted;
+		if (direct && (recipients === "all" || !recipients.length))
+			throw new Error("Private messages require a living @ recipient.");
+		if (options.urgent && !recipients.length) throw new Error("紧急提醒需要 @名字 或 @all。");
+
+		const isHuman = author === this.humanAuthor;
+		if (isHuman) {
+			if (!this.active) throw new Error("Team has ended.");
+			this.cancelBallot(`${this.humanAuthor} input changed the context.`);
+		}
+		// A plain note is durable even in a paused round. It must not consume a wake or reset a timer.
+		if (recipients !== "all" && recipients.length === 0) {
+			if (!isHuman) this.nudged = false;
+			return this.append(author, "message", text).seq;
+		}
+
+		const all = recipients === "all";
+		if (isHuman) {
+			this.targetedRound = !all && (!this.running || this.targetedRound);
+			this.status = "active";
+			this.awaitingAnswer = false;
+			this.roundTurns = 0;
+		}
 		this.nudged = false;
-		const targets = this.living.filter((member) => name !== member.name && isMentioned(message, member.name));
-		const entry = this.append(
-			name,
-			"message",
-			message,
-			targets.length ? targets.map((member) => member.name) : undefined,
-		);
-		for (const member of targets) this.notify(member, entry);
-		return entry.seq;
+		const targets = all ? this.living.filter((m) => m.name !== author).map((m) => m.name) : recipients;
+		const summary = options.summary?.trim() || /【([^】\n]{1,80})】/.exec(text)?.[1];
+		const urgent =
+			options.urgent ||
+			options.priority === "urgent" ||
+			/^(?:!|！|紧急)/.test(message) ||
+			/^(?:!|！|紧急)/.test(text) ||
+			/^紧急/.test(summary ?? "") ||
+			/^@\S+\s+紧急/.test(text);
+		const priority = urgent ? "urgent" : "normal";
+		const kind = direct ? "direct" : all ? "announcement" : "mention";
+		const body = direct ? `${urgent ? "紧急" : ""}私信 → ${targets.map((n) => `@${n}`).join(" ")}` : text;
+		const entry = this.append(author, kind, body, all ? undefined : targets);
+		const { seq, time } = entry;
+		this.mail.send({ seq, author, time, kind, priority, summary }, targets, direct ? text : undefined);
+		const label = direct ? "私信" : all ? "全员提醒" : "公开点名";
+		const notice = `${label} #${seq} · ${author} · ${urgent ? "紧急" : "普通"}${summary ? ` · ${summary}` : ""}。按需 team read id=${seq} 查看。`;
+		for (const name of targets) {
+			this.member(name).unopened++;
+			this.wake(name);
+			this.trace({ event: "queued", name, seq, priority });
+			this.host.deliver(name, notice, entry, priority);
+		}
+		this.emitChange();
+		return seq;
+	}
+
+	human(text: string, options?: { targeted?: boolean; urgent?: boolean }): void {
+		this.publish(this.humanAuthor, checkedText(text), options ?? {});
+	}
+
+	post(name: string, text: string, priority: Priority = "normal", summary?: string): number {
+		this.member(name);
+		return this.publish(name, checkedText(text), { priority, summary });
+	}
+
+	// Preserve the original author for filters, routing and the append-only transcript.
+	private byline<T extends { author: string }>(entry: T) {
+		return this.members.get(entry.author)?.departure ? { ...entry, authorLabel: `${entry.author}（已离职）` } : entry;
+	}
+
+	inbox(name: string, after?: number) {
+		return {
+			unopened: this.member(name).unopened,
+			messages: this.mail.list(name, after).map((header) => this.byline(header)),
+		};
+	}
+
+	private markOpened(member: Member, seq: number): void {
+		if (!this.mail.markOpened(member.name, seq)) return;
+		member.unopened--;
+		this.trace({ event: "opened", name: member.name, seq });
+		this.emitChange();
+	}
+
+	open(name: string, seq: number, start = 0) {
+		const member = this.member(name);
+		const entry = this.entries[seq - 1];
+		const page =
+			entry && entry.kind !== "direct"
+				? { seq, author: entry.author, kind: entry.kind, ...textPage(entry.text, start) }
+				: this.mail.privatePage(name, seq, start);
+		this.markOpened(member, seq);
+		this.trace({ event: "fetched", name, seq, start, nextStart: page.nextStart });
+		return this.byline(page);
+	}
+
+	/** Preview public messages without advancing the board cursor or opening pending notices. */
+	index(after = 0) {
+		const entries = [];
+		for (let i = after; i < this.entries.length && entries.length < 30; i++) {
+			const { seq, author, kind, text, mentions } = this.entries[i];
+			if (kind === "direct" || kind === "claim" || kind === "lifecycle") continue;
+			entries.push(this.byline({ seq, author, kind, mentions, preview: text.slice(0, 80) }));
+		}
+		return { entries, latest: this.entries.length };
 	}
 
 	/** Atomically claim a task or file scope key so concurrent peers avoid duplicate work or overlapping edits. */
@@ -391,13 +570,20 @@ export class Team {
 		this.member(name);
 		const normalizedKey = checkedClaimKey(key);
 		const normalizedNote = checkedClaimNote(note);
-		const existing = this.claims.get(normalizedKey);
-		if (existing && existing.owner !== name) {
-			const owner = this.members.get(existing.owner);
-			if (owner && owner.state !== "killed") {
-				const reason = existing.note ? ` (${existing.note})` : "";
-				throw new Error(`Scope "${normalizedKey}" is already claimed by @${existing.owner}${reason}.`);
+		for (const existing of this.claims.values()) {
+			if (existing.owner === name) {
+				if (existing.key === normalizedKey && existing.note === normalizedNote) return existing;
+				continue;
 			}
+			if (
+				existing.key !== normalizedKey &&
+				!existing.key.startsWith(`${normalizedKey}/`) &&
+				!normalizedKey.startsWith(`${existing.key}/`)
+			)
+				continue;
+			this.trace({ event: "conflict", name, key: normalizedKey, owner: existing.owner });
+			const reason = existing.note ? ` (${existing.note})` : "";
+			throw new Error(`Scope "${existing.key}" is already claimed by @${existing.owner}${reason}.`);
 		}
 		const claim: Claim = {
 			key: normalizedKey,
@@ -426,6 +612,7 @@ export class Team {
 		if (!this.running) return;
 		const member = this.members.get(name);
 		if (!member || member.state === "killed") return;
+		this.trace({ event: "failed", name, since: member.lastProgress });
 		const summary = detail?.replace(/\s+/g, " ").trim().slice(0, 160);
 		const suffix = summary ? `（${summary}）` : "";
 		this.append(
@@ -435,27 +622,51 @@ export class Team {
 		);
 	}
 
-	read(name: string, after?: number, query?: string, author?: string) {
+	read(name: string, after?: number, query?: string, author?: string, start?: number) {
 		const member = this.member(name);
 		const search = query?.toLowerCase();
 		const sequential = after === undefined && !search && !author;
 		let cursor = after ?? (sequential ? member.offset : 0);
+		const from = cursor;
+		let nextStart = sequential ? member.nextStart : start;
 		const entries: BoardEntry[] = [];
-		let size = 0;
+		let size = 256;
 		while (cursor < this.entries.length && entries.length < 50) {
 			const entry = this.entries[cursor];
 			if (
+				entry.kind !== "direct" &&
 				(!author || entry.author.toLowerCase() === author.toLowerCase()) &&
 				(!search || entry.text.toLowerCase().includes(search))
 			) {
-				if (size && size + entry.text.length > 32000) break;
-				entries.push(entry);
-				size += entry.text.length;
+				const page = textPage(entry.text, nextStart ?? 0);
+				const item = this.byline({ ...entry, text: page.text });
+				const bytes = Buffer.byteLength(JSON.stringify(item)) + 1;
+				if (size + bytes > pageBytes) break;
+				entries.push(item);
+				this.markOpened(member, entry.seq);
+				size += bytes;
+				nextStart = page.nextStart;
+				if (nextStart !== undefined) break;
 			}
 			cursor++;
 		}
-		if (sequential) member.offset = cursor;
-		return { entries, cursor, offset: member.offset, latest: this.entries.length };
+		if (sequential) {
+			member.offset = cursor;
+			member.nextStart = nextStart;
+			this.emitChange();
+		}
+		const result = { entries, cursor, offset: member.offset, latest: this.entries.length, nextStart };
+		this.trace({
+			event: "read",
+			name,
+			from,
+			to: cursor,
+			latest: result.latest,
+			count: entries.length,
+			bytes: Buffer.byteLength(JSON.stringify(result)),
+			history: !sequential,
+		});
+		return result;
 	}
 
 	spawn(name: string): string {
@@ -495,6 +706,7 @@ export class Team {
 	ask(name: string, question: string): void {
 		this.member(name);
 		const text = checkedText(question);
+		if (this.recipients(text, name).length) throw new Error("Use post for mentions, not a public question.");
 		if (this.consensus.proposal?.kind === "complete") this.cancelBallot(`Waiting for ${this.humanAuthor} input.`);
 		this.awaitingAnswer = true;
 		this.append(name, "message", text);
@@ -512,9 +724,13 @@ export class Team {
 
 	private checkIdle(): void {
 		if (!this.running || this.consensus.proposal || !this.living.every((member) => member.state === "idle")) return;
-		if (this.awaitingAnswer || this.nudged) {
+		if (this.awaitingAnswer || this.nudged || this.targetedRound) {
 			this.status = "waiting";
-			this.append("System", "lifecycle", `Team is waiting for ${this.humanAuthor}. Send a message to continue.`);
+			this.append(
+				"System",
+				"lifecycle",
+				`Team is waiting for ${this.humanAuthor}. Mention a member or @all to continue.`,
+			);
 			return;
 		}
 		// Do not turn an idle check into an endless conversation between idle agents.
@@ -545,14 +761,30 @@ export class Team {
 
 	retire(name: string): void {
 		const member = this.member(name);
-		this.cancelBallot("Membership changed.");
 		if (this.living.length === 1) {
+			this.cancelBallot("Membership changed.");
 			this.wake(name);
 			this.settled(name, true);
 			return;
 		}
+		this.depart(member, "retired");
+	}
+
+	/** Only the dashboard can dismiss another member. Keep the last peer for follow-up. */
+	dismiss(name: string): boolean {
+		const member = this.members.get(name);
+		if (!member || member.state === "killed" || this.living.length === 1) return false;
+		this.depart(member, "dismissed");
+		return true;
+	}
+
+	private depart(member: Member, reason: NonNullable<Member["departure"]>): void {
+		this.cancelBallot("Membership changed.");
+		member.departure = reason;
 		this.remove(member);
-		this.append("System", "lifecycle", `@${name} retired.`);
+		const message =
+			reason === "dismissed" ? `${this.humanAuthor} 已辞退 @${member.name}。` : `@${member.name} 已主动离职。`;
+		this.append("System", "lifecycle", message, undefined, member.name);
 		this.checkIdle();
 	}
 
@@ -563,6 +795,7 @@ export class Team {
 			if (claim.owner === member.name) this.claims.delete(key);
 		}
 		member.state = "killed";
+		member.stalled = false;
 		member.wakeAt = undefined;
 		member.activity = undefined;
 		this.host.stop(member.name);
@@ -631,7 +864,7 @@ export class Team {
 			this.append(
 				"System",
 				"lifecycle",
-				"Team completed this round. Send a message to continue, or /team stop to close.",
+				"Team completed this round. Mention a member or @all to continue, or /team stop to close.",
 			);
 		} else if (result.kind === "round") {
 			this.openRound(entry);
