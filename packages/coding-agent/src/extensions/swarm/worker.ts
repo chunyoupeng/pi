@@ -9,7 +9,7 @@ import {
 	type RetryPolicy,
 	type Usage,
 } from "@earendil-works/pi-ai";
-import { createChildSession } from "../../core/child-session.ts";
+import { createAcpStreamObserver, createChildSession } from "../../core/child-session.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import {
 	CURRENT_SESSION_VERSION,
@@ -284,22 +284,40 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 	let lastAssistantText: string | undefined;
 	let lastRunError: string | undefined;
 	let usage = input.initialUsage ? { ...input.initialUsage } : createEmptyUsage();
+	let inFlightUsage: SwarmMemberUsage | undefined;
+	let remoteStepsThisTurn = 0;
+	let pendingStepUsageEmit = false;
+	let streamedTextThisMessage = false;
 	let currentActivity: string | undefined;
 	const transcript: SwarmTranscriptItem[] = [];
+	const remoteTranscriptItems = new Map<string, SwarmTranscriptItem>();
 
-	const pushTranscript = (kind: SwarmTranscriptItem["kind"], summary: string): void => {
+	const pushTranscript = (kind: SwarmTranscriptItem["kind"], summary: string): SwarmTranscriptItem | undefined => {
 		const trimmed = summary.trim();
-		if (!trimmed) return;
-		transcript.push({ timestamp: Date.now(), kind, summary: trimmed });
+		if (!trimmed) return undefined;
+		const item: SwarmTranscriptItem = { timestamp: Date.now(), kind, summary: trimmed };
+		transcript.push(item);
 		if (transcript.length > MAX_TRANSCRIPT_ITEMS) {
 			transcript.splice(0, transcript.length - MAX_TRANSCRIPT_ITEMS);
 		}
+		return item;
 	};
 
 	const setActivity = (next: string | undefined): void => {
 		if (currentActivity === next) return;
 		currentActivity = next;
 		input.onActivityChange(next);
+	};
+
+	const getEffectiveUsage = (): SwarmMemberUsage => (inFlightUsage ? addUsage(usage, inFlightUsage) : { ...usage });
+
+	const resetInFlightState = (): void => {
+		inFlightUsage = undefined;
+		remoteStepsThisTurn = 0;
+		pendingStepUsageEmit = false;
+		streamedTextThisMessage = false;
+		remoteTranscriptItems.clear();
+		remoteObserver.reset();
 	};
 
 	function recordUsage(delta: Usage, turns: number): void {
@@ -313,6 +331,41 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 		});
 		input.onUsageChange(usage);
 	}
+
+	const allowedCodingTools = WORKER_CODING_TOOLS.filter(
+		(name) => !input.codingTools || input.codingTools.includes(name),
+	);
+	const remoteObserver = createAcpStreamObserver({
+		bridgedTools: new Set([...allowedCodingTools, ...input.swarmTools.map((tool) => tool.name)]),
+		onToolStart: (toolCallId, summary, isUpdate) => {
+			if (wasAborted || disposed) return;
+			setActivity(summary);
+			if (isUpdate) {
+				const existing = remoteTranscriptItems.get(toolCallId);
+				if (existing) {
+					existing.summary = summary;
+					return;
+				}
+			}
+			const item = pushTranscript("tool", summary);
+			if (item) remoteTranscriptItems.set(toolCallId, item);
+		},
+		onToolEnd: (toolCallId, _summary, activeCount) => {
+			remoteTranscriptItems.delete(toolCallId);
+			if (wasAborted || disposed) return;
+			if (activeCount === 0) setActivity("thinking...");
+		},
+		onStepUsage: () => {
+			if (wasAborted || disposed) return;
+			remoteStepsThisTurn += 1;
+			pendingStepUsageEmit = true;
+			inFlightUsage = {
+				...(inFlightUsage ?? createEmptyUsage()),
+				turns: remoteStepsThisTurn,
+			};
+			input.onUsageChange(getEffectiveUsage());
+		},
+	});
 
 	const session = createChildSession({
 		cwd: input.cwd,
@@ -328,9 +381,10 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 				provider: input.providerRetry ?? input.settings?.retry?.provider,
 			},
 		},
-		tools: WORKER_CODING_TOOLS.filter((name) => !input.codingTools || input.codingTools.includes(name)),
+		tools: allowedCodingTools,
 		customTools: input.swarmTools.map(createToolDefinitionFromAgentTool),
 		prompt: { customPrompt: buildWorkerSystemPrompt(input) },
+		onProviderStreamEvent: remoteObserver.onProviderStreamEvent,
 		finishTurn: () => {
 			if (turnsThisWakeup < maxTurns) return undefined;
 			hitMaxTurns = true;
@@ -360,8 +414,53 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 		switch (event.type) {
 			case "turn_start":
 				turnsThisWakeup++;
+				resetInFlightState();
 				setActivity("thinking...");
 				break;
+			case "message_update": {
+				if (event.message.role !== "assistant") break;
+				const stepUsage = event.message.usage;
+				if (
+					stepUsage.input > 0 ||
+					stepUsage.output > 0 ||
+					stepUsage.cacheRead > 0 ||
+					stepUsage.cacheWrite > 0 ||
+					stepUsage.cost.total > 0
+				) {
+					const nextUsage: SwarmMemberUsage = {
+						turns: remoteStepsThisTurn,
+						input: stepUsage.input,
+						output: stepUsage.output,
+						cacheRead: stepUsage.cacheRead,
+						cacheWrite: stepUsage.cacheWrite,
+						cost: stepUsage.cost.total,
+					};
+					const changed =
+						!inFlightUsage ||
+						inFlightUsage.turns !== nextUsage.turns ||
+						inFlightUsage.input !== nextUsage.input ||
+						inFlightUsage.output !== nextUsage.output ||
+						inFlightUsage.cacheRead !== nextUsage.cacheRead ||
+						inFlightUsage.cacheWrite !== nextUsage.cacheWrite ||
+						inFlightUsage.cost !== nextUsage.cost;
+					if (changed) {
+						inFlightUsage = nextUsage;
+						if (pendingStepUsageEmit) {
+							pendingStepUsageEmit = false;
+							input.onUsageChange(getEffectiveUsage());
+						}
+					}
+				}
+				if (event.assistantMessageEvent.type === "text_end") {
+					const chunk = event.assistantMessageEvent.content.trim();
+					if (chunk) {
+						streamedTextThisMessage = true;
+						lastAssistantText = chunk.length > 300 ? `${chunk.slice(0, 297)}...` : chunk;
+						pushTranscript("text", chunk.length > 400 ? `${chunk.slice(0, 397)}...` : chunk);
+					}
+				}
+				break;
+			}
 			case "tool_execution_start": {
 				const summary = summarizeToolActivity(event.toolName, event.args);
 				setActivity(summary);
@@ -374,10 +473,15 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 			case "message_end": {
 				const assistant = event.message;
 				if (assistant.role !== "assistant") break;
+				const completedSteps = Math.max(1, remoteStepsThisTurn);
+				const hadStreamedText = streamedTextThisMessage;
+				resetInFlightState();
 				const text = extractAssistantText(assistant);
 				if (text) {
 					lastAssistantText = text.length > 300 ? `${text.slice(0, 297)}...` : text;
-					pushTranscript("text", text.length > 400 ? `${text.slice(0, 397)}...` : text);
+					if (!hadStreamedText) {
+						pushTranscript("text", text.length > 400 ? `${text.slice(0, 397)}...` : text);
+					}
 				}
 				if (assistant.stopReason === "error") {
 					lastRunError = assistant.errorMessage ?? "Provider request failed";
@@ -387,7 +491,7 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 				} else {
 					lastRunError = undefined;
 				}
-				recordUsage(assistant.usage, 1);
+				recordUsage(assistant.usage, completedSteps);
 				break;
 			}
 			case "auto_retry_start": {
@@ -439,6 +543,9 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 			lastRunError = err instanceof Error ? err.message : String(err);
 			pushTranscript("error", lastRunError);
 		}
+		const hadInFlightUsage = inFlightUsage !== undefined;
+		resetInFlightState();
+		if (hadInFlightUsage) input.onUsageChange(usage);
 		// Clear running state before onIdle so a pool can synchronously deliver its next task.
 		wakeupActive = false;
 		if (disposed) {
@@ -491,7 +598,7 @@ export function createPiSwarmWorker(input: SwarmWorkerFactoryInput): SwarmWorker
 			setActivity(undefined);
 		},
 		getTranscript: () => transcript,
-		getUsage: () => ({ ...usage }),
+		getUsage: () => getEffectiveUsage(),
 		getCurrentActivity: () => currentActivity,
 	};
 }

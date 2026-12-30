@@ -303,6 +303,13 @@ export class SwarmManager {
 		return this.posts;
 	}
 
+	getLiveWorkerTranscript(name: string, limit?: number): readonly SwarmTranscriptItem[] {
+		const cleanName = name.trim().replace(/^@/, "");
+		const live = this.liveWorkers.get(cleanName)?.getTranscript();
+		if (!live || live.length === 0) return [];
+		return limit !== undefined && limit > 0 && live.length > limit ? live.slice(-limit) : live;
+	}
+
 	getWorkerTranscript(name: string, limit?: number): readonly SwarmTranscriptItem[] {
 		const cleanName = name.trim().replace(/^@/, "");
 		const live = this.liveWorkers.get(cleanName)?.getTranscript();
@@ -352,18 +359,19 @@ export class SwarmManager {
 			if (record.role === "worker") {
 				counts[record.state]++;
 			}
+			const effectiveUsage = this.liveWorkers.get(name)?.getUsage() ?? record.usage;
 			totalUsage = {
-				turns: totalUsage.turns + record.usage.turns,
-				input: totalUsage.input + record.usage.input,
-				output: totalUsage.output + record.usage.output,
-				cacheRead: totalUsage.cacheRead + record.usage.cacheRead,
-				cacheWrite: totalUsage.cacheWrite + record.usage.cacheWrite,
-				cost: totalUsage.cost + record.usage.cost,
+				turns: totalUsage.turns + effectiveUsage.turns,
+				input: totalUsage.input + effectiveUsage.input,
+				output: totalUsage.output + effectiveUsage.output,
+				cacheRead: totalUsage.cacheRead + effectiveUsage.cacheRead,
+				cacheWrite: totalUsage.cacheWrite + effectiveUsage.cacheWrite,
+				cost: totalUsage.cost + effectiveUsage.cost,
 			};
 			const unreadCount = Math.max(0, latestSeq - record.lastReadSeq);
 			members.push({
 				...record,
-				usage: { ...record.usage },
+				usage: { ...effectiveUsage },
 				currentTask: record.currentTask ? { ...record.currentTask } : undefined,
 				symlinkPaths: record.symlinkPaths ? [...record.symlinkPaths] : undefined,
 				currentActivity: this.activities.get(name),
@@ -1070,6 +1078,27 @@ export class SwarmManager {
 			if (post.seq > cursor) this.coordinatorReads.add(post.seq);
 		}
 		return result;
+	}
+
+	stopWorker(name: string): boolean {
+		if (!this.manifest) return false;
+		const cleanName = name.trim().replace(/^@/, "");
+		const record = this.manifest.members[cleanName];
+		if (!record || record.role !== "worker") return false;
+		this.cancelPendingWakeup(cleanName);
+		this.removeFromSlotQueue(cleanName);
+		if (record.state !== "working") return false;
+		this.liveWorkers.get(cleanName)?.abort();
+		record.state = "waiting";
+		record.lastStopReason = "aborted";
+		record.updatedAt = this.now();
+		this.activities.delete(cleanName);
+		this.postedThisWakeup.delete(cleanName);
+		this.manifest.updatedAt = this.now();
+		this.store.saveManifest(this.manifest);
+		this.drainSlotQueue();
+		this.notifyChange();
+		return true;
 	}
 
 	stopAllWorkers(): number {

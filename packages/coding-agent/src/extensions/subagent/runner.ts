@@ -1,7 +1,7 @@
 // Runs one subagent in a fresh, in-memory session with its own context, tools, and system prompt.
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
-import { createChildSession } from "../../core/child-session.ts";
+import { createAcpStreamObserver, createChildSession } from "../../core/child-session.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import type { Settings } from "../../core/settings-manager.ts";
 import type { NormalizedBuildSystemPromptOptions } from "../../core/system-prompt.ts";
@@ -31,6 +31,13 @@ export interface RunSubagentInput {
 export async function runSubagent(input: RunSubagentInput): Promise<SubagentOutcome> {
 	if (input.signal.aborted) return { kind: "stopped" };
 
+	const remoteObserver = createAcpStreamObserver({
+		bridgedTools: new Set(input.definition.tools),
+		onToolStart: (_id, summary, isUpdate) => {
+			if (!isUpdate && !input.signal.aborted) input.onToolUse(summary);
+		},
+	});
+
 	const session = createChildSession({
 		cwd: input.cwd,
 		model: input.model,
@@ -39,6 +46,7 @@ export async function runSubagent(input: RunSubagentInput): Promise<SubagentOutc
 		tools: input.definition.tools,
 		// One-shot tasks report failures immediately unless the host explicitly enables retries.
 		settings: { ...input.settings, retry: { enabled: false, ...input.settings.retry } },
+		onProviderStreamEvent: remoteObserver.onProviderStreamEvent,
 		prompt: {
 			appendSystemPrompt: [
 				input.promptContext?.appendSystemPrompt,

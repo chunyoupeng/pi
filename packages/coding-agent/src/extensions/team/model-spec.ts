@@ -113,8 +113,14 @@ export interface ResolveModelPoolOptions {
 }
 
 export function resolveModelPool(options: ResolveModelPoolOptions): ResolvedPeerModel[] {
-	const { specs, strict = false, overrideSpecThinking = false, modelRegistry, fallbackModel, fallbackThinking } =
-		options;
+	const {
+		specs,
+		strict = false,
+		overrideSpecThinking = false,
+		modelRegistry,
+		fallbackModel,
+		fallbackThinking,
+	} = options;
 	if (!specs?.length) return [{ model: fallbackModel, thinkingLevel: fallbackThinking }];
 	const pool: ResolvedPeerModel[] = [];
 	let fallbackSuffixThinking: ThinkingLevel | undefined;

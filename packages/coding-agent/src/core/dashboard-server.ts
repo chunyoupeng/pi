@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-type Action = (data: object) => number;
+type ActionResult = number | { status: number; body?: unknown };
+type Action = (data: object) => ActionResult | Promise<ActionResult>;
 
 /** Serve a public snapshot behind a private loopback URL. Only same-origin JSON can trigger an action. */
 export async function serveDashboard(options: {
 	page: string;
-	snapshot(after: number): unknown;
+	snapshot(after: number, params: URLSearchParams): unknown;
 	latest?(): number;
 	actions: Record<string, Action>;
 }) {
@@ -46,9 +47,12 @@ export async function serveDashboard(options: {
 		} else if (req.method === "GET" && path === prefix) {
 			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(options.page);
 		} else if (req.method === "GET" && path === `${prefix}state`) {
-			const after = Number(new URLSearchParams(query).get("after"));
+			const searchParams = new URLSearchParams(query);
+			const after = Number(searchParams.get("after"));
 			if (!Number.isSafeInteger(after) || after < 0) return res.writeHead(400).end();
-			res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(options.snapshot(after)));
+			res.writeHead(200, { "Content-Type": "application/json" }).end(
+				JSON.stringify(options.snapshot(after, searchParams)),
+			);
 		} else if (req.method === "GET" && path === `${prefix}events`) {
 			res.writeHead(200, {
 				"Content-Type": "text/event-stream; charset=utf-8",
@@ -109,9 +113,18 @@ async function receive(req: IncomingMessage, res: ServerResponse, action: Action
 		// The Team stop action also accepts an empty request body.
 		const data: unknown = body.length ? JSON.parse(body) : {};
 		if (!data || typeof data !== "object") return void res.writeHead(400).end();
-		const status = action(data);
-		if (status === 204) notify();
-		res.writeHead(status).end();
+		const result = await action(data);
+		if (typeof result === "number") {
+			if (result === 204) notify();
+			res.writeHead(result).end();
+		} else {
+			if (result.status >= 200 && result.status < 300) notify();
+			if (result.body !== undefined) {
+				res.writeHead(result.status, { "Content-Type": "application/json" }).end(JSON.stringify(result.body));
+			} else {
+				res.writeHead(result.status).end();
+			}
+		}
 	} catch {
 		res.writeHead(400).end();
 	}

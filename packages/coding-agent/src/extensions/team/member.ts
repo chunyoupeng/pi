@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { createChildSession } from "../../core/child-session.ts";
+import { createAcpStreamObserver, createChildSession } from "../../core/child-session.ts";
 import type { ExtensionContext, ToolDefinition } from "../../core/extensions/types.ts";
 import { SessionManager } from "../../core/session-manager.ts";
 import type { Settings } from "../../core/settings-manager.ts";
@@ -114,6 +114,41 @@ export function memberFactory(
 			return item && notice(item);
 		}
 
+		const memberCustomTools = [teamTool({ name, team, takeNotices }), ...additional];
+		let stopped = false;
+		let cancelled = false;
+		let busy = false;
+		let watchdog: NodeJS.Timeout | undefined;
+		let interrupted = false;
+		let recovering = false;
+		let inTool = 0;
+		let watch: () => void = () => {};
+
+		const remoteObserver = createAcpStreamObserver({
+			bridgedTools: new Set([...tools, ...memberCustomTools.map((tool) => tool.name)]),
+			onToolStart: (_id, summary, isUpdate) => {
+				if (cancelled || stopped) return;
+				if (!isUpdate) inTool++;
+				clearTimeout(watchdog);
+				team.progress(name);
+				team.activity(name, summary);
+			},
+			onToolEnd: (_id, _summary, activeCount) => {
+				inTool = Math.max(0, inTool - 1);
+				if (cancelled || stopped) return;
+				if (activeCount === 0 && inTool === 0) team.activity(name);
+				if (!interrupted) {
+					team.progress(name);
+					watch();
+				}
+			},
+			onStepUsage: () => {
+				if (cancelled || stopped || interrupted) return;
+				team.progress(name);
+				watch();
+			},
+		});
+
 		const session = createChildSession({
 			cwd,
 			model: peerModel,
@@ -122,7 +157,8 @@ export function memberFactory(
 			sessionManager: history,
 			settings,
 			tools,
-			customTools: [teamTool({ name, team, takeNotices }), ...additional],
+			customTools: memberCustomTools,
+			onProviderStreamEvent: remoteObserver.onProviderStreamEvent,
 			prompt: {
 				customPrompt: options.customPrompt,
 				appendSystemPrompt: [options.appendSystemPrompt, promptText].join("\n\n"),
@@ -131,14 +167,7 @@ export function memberFactory(
 			},
 		});
 		const { agent } = session;
-		let stopped = false;
-		let cancelled = false;
-		let busy = false;
-		let watchdog: NodeJS.Timeout | undefined;
-		let interrupted = false;
-		let recovering = false;
-		let inTool = 0;
-		function watch() {
+		watch = () => {
 			clearTimeout(watchdog);
 			if (cancelled || stopped || inTool > 0 || !agent.state.isStreaming) return;
 			watchdog = setTimeout(() => {
@@ -148,7 +177,7 @@ export function memberFactory(
 				agent.abort();
 			}, silenceMs);
 			watchdog.unref();
-		}
+		};
 		session.subscribe((event) => {
 			if (cancelled) {
 				// A pause during prompt preflight precedes AgentSession's abortable run.
@@ -157,8 +186,11 @@ export function memberFactory(
 			}
 			if (event.type === "tool_execution_start") inTool++;
 			if (event.type === "tool_execution_end") inTool = Math.max(0, inTool - 1);
-			if (event.type === "agent_end" || event.type === "auto_retry_start") clearTimeout(watchdog);
-			else if (!interrupted) {
+			if (event.type === "agent_end" || event.type === "auto_retry_start") {
+				clearTimeout(watchdog);
+				remoteObserver.reset();
+				inTool = 0;
+			} else if (!interrupted) {
 				team.progress(name);
 				watch();
 			}

@@ -3,7 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { getCurrentSystemPrompt, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	createAssistantMessageEventStream,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+	type Model,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import type { TUI } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
@@ -1183,6 +1190,15 @@ describe("swarm built-in extension integration (faux provider + TUI board)", () 
 		]);
 		await harness.session.prompt("Add a reviewer worker");
 		expect(workers.get("reviewer")![0]!.running).toBe(true);
+		expect(
+			notifications.some((n) => /^Swarm web board: http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{48}\/$/.test(n.text)),
+		).toBe(true);
+
+		notifications.length = 0;
+		await harness.session.prompt("/swarm web");
+		expect(
+			notifications.some((n) => /^Swarm web board: http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{48}\/$/.test(n.text)),
+		).toBe(true);
 
 		await harness.session.prompt("/swarm title Security Audit");
 		expect(notifications.some((n) => n.text.includes('Swarm title set to "Security Audit"'))).toBe(true);
@@ -1810,5 +1826,254 @@ describe("createPiSwarmWorker sessions", () => {
 		expect(idle.lastOutput).toBe("Completed both turns after separate retries.");
 
 		worker.dispose();
+	});
+
+	it("surfaces live ACP remote tool activity, transcript, and step usage before message_end", async () => {
+		const { harness, sessionsDir } = await createWorkerSetup();
+		const modelRegistry = new ModelRegistry(harness.session.modelRuntime);
+		const acpApi = `test-acp-${Date.now()}`;
+		const acpModel: Model<typeof acpApi> = {
+			id: "gemini-4-neon",
+			name: "Gemini Neon",
+			api: acpApi,
+			provider: "antigravity-acp-test",
+			baseUrl: "",
+			reasoning: true,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128_000,
+			maxTokens: 8_192,
+		};
+
+		let releaseStep2!: () => void;
+		const step2Gate = new Promise<void>((resolve) => {
+			releaseStep2 = resolve;
+		});
+		let reachedMidTurn!: () => void;
+		const midTurnReady = new Promise<void>((resolve) => {
+			reachedMidTurn = resolve;
+		});
+
+		modelRegistry.registerProvider(acpModel.provider, {
+			api: acpApi,
+			baseUrl: "http://127.0.0.1",
+			apiKey: "test-key",
+			models: [
+				{
+					id: acpModel.id,
+					name: acpModel.name,
+					reasoning: true,
+					input: ["text"],
+					cost: acpModel.cost,
+					contextWindow: acpModel.contextWindow,
+					maxTokens: acpModel.maxTokens,
+				},
+			],
+			streamSimple: (requestModel, _context, providerOptions) => {
+				const stream = createAssistantMessageEventStream();
+				const msg: AssistantMessage = {
+					role: "assistant",
+					content: [],
+					api: requestModel.api,
+					provider: requestModel.provider,
+					model: requestModel.id,
+					usage: {
+						input: 0,
+						output: 0,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 0,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+					stopReason: "pending",
+					timestamp: Date.now(),
+				};
+				const snapshot = (): AssistantMessage => ({ ...msg, usage: { ...msg.usage } });
+
+				void (async () => {
+					stream.push({ type: "start", partial: snapshot() });
+
+					// Narration block before first native tool
+					msg.content.push({ type: "text", text: "Checking NPU status." });
+					stream.push({ type: "text_start", contentIndex: 0, partial: snapshot() });
+					stream.push({ type: "text_delta", contentIndex: 0, delta: "Checking NPU status.", partial: snapshot() });
+					stream.push({ type: "text_end", contentIndex: 0, content: "Checking NPU status.", partial: snapshot() });
+					await new Promise((resolve) => setTimeout(resolve, 0));
+
+					// Native execute tool: initial call without command, refined in update
+					await providerOptions?.onProviderStreamEvent?.(
+						{
+							sessionId: "acp-1",
+							update: {
+								sessionUpdate: "tool_call",
+								toolCallId: "tc-1",
+								title: "Run command",
+								kind: "execute",
+								status: "pending",
+							},
+						},
+						requestModel,
+					);
+					await providerOptions?.onProviderStreamEvent?.(
+						{
+							sessionId: "acp-1",
+							update: {
+								sessionUpdate: "tool_call_update",
+								toolCallId: "tc-1",
+								status: "in_progress",
+								rawInput: { CommandLine: "npu-smi info" },
+							},
+						},
+						requestModel,
+					);
+
+					// Bridged local MCP tool should be ignored so it does not duplicate Pi's tool events
+					await providerOptions?.onProviderStreamEvent?.(
+						{
+							sessionId: "acp-1",
+							update: {
+								sessionUpdate: "tool_call",
+								toolCallId: "tc-mcp",
+								title: "Running mcp_board",
+								kind: "other",
+								status: "in_progress",
+								_meta: { mcp: { server: "local", tool: "mcp_board" } },
+							},
+						},
+						requestModel,
+					);
+
+					// First internal ACP step completes with live usage sync
+					await providerOptions?.onProviderStreamEvent?.(
+						{ sessionId: "acp-1", update: { sessionUpdate: "usage_update", used: 1900, size: 128000 } },
+						requestModel,
+					);
+					msg.usage = {
+						input: 1200,
+						output: 300,
+						cacheRead: 400,
+						cacheWrite: 0,
+						totalTokens: 1900,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					};
+					stream.push({ type: "text_delta", contentIndex: 0, delta: "", partial: snapshot() });
+
+					await step2Gate;
+
+					// Finish first tool and run a second read tool
+					await providerOptions?.onProviderStreamEvent?.(
+						{
+							sessionId: "acp-1",
+							update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed" },
+						},
+						requestModel,
+					);
+					await providerOptions?.onProviderStreamEvent?.(
+						{
+							sessionId: "acp-1",
+							update: {
+								sessionUpdate: "tool_call",
+								toolCallId: "tc-2",
+								title: "Read server.py",
+								kind: "read",
+								status: "in_progress",
+								rawInput: { Path: "/home/models/server.py" },
+							},
+						},
+						requestModel,
+					);
+					await providerOptions?.onProviderStreamEvent?.(
+						{
+							sessionId: "acp-1",
+							update: { sessionUpdate: "tool_call_update", toolCallId: "tc-2", status: "completed" },
+						},
+						requestModel,
+					);
+					await providerOptions?.onProviderStreamEvent?.(
+						{ sessionId: "acp-1", update: { sessionUpdate: "usage_update", used: 3100, size: 128000 } },
+						requestModel,
+					);
+
+					msg.content.push({ type: "text", text: "All checks passed." });
+					stream.push({ type: "text_start", contentIndex: 1, partial: snapshot() });
+					stream.push({ type: "text_delta", contentIndex: 1, delta: "All checks passed.", partial: snapshot() });
+					stream.push({ type: "text_end", contentIndex: 1, content: "All checks passed.", partial: snapshot() });
+
+					msg.usage = {
+						input: 2000,
+						output: 500,
+						cacheRead: 600,
+						cacheWrite: 0,
+						totalTokens: 3100,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					};
+					msg.stopReason = "stop";
+					stream.push({ type: "done", reason: "stop", message: snapshot() });
+					stream.end();
+				})();
+				return stream;
+			},
+		});
+
+		const activities: Array<string | undefined> = [];
+		const usageSnapshots: Array<{ turns: number; input: number; output: number; cacheRead: number }> = [];
+		let resolveIdle!: (info: SwarmWorkerIdleInfo) => void;
+		const idlePromise = new Promise<SwarmWorkerIdleInfo>((resolve) => {
+			resolveIdle = resolve;
+		});
+
+		const worker = createPiSwarmWorker({
+			name: "asr-worker",
+			addedBy: COORDINATOR_NAME,
+			cwd: harness.tempDir,
+			workspace: "inherit",
+			brief: "Check remote NPU",
+			model: acpModel,
+			thinkingLevel: "high",
+			modelRegistry,
+			sessionsDir,
+			swarmTools: [],
+			onActivityChange: (activity) => activities.push(activity),
+			onUsageChange: (u) => {
+				usageSnapshots.push({ turns: u.turns, input: u.input, output: u.output, cacheRead: u.cacheRead });
+				if (u.input === 1200) reachedMidTurn();
+			},
+			onIdle: (info) => resolveIdle(info),
+		});
+
+		try {
+			await worker.deliver("Start check");
+			await midTurnReady;
+
+			// Mid-turn assertions: live activity, transcript, and step usage are visible before message_end
+			expect(worker.getCurrentActivity()).toBe("bash: npu-smi info");
+			expect(worker.getUsage()).toMatchObject({ turns: 1, input: 1200, output: 300, cacheRead: 400 });
+			expect(usageSnapshots.at(-1)).toEqual({ turns: 1, input: 1200, output: 300, cacheRead: 400 });
+			expect(worker.getTranscript().map((item) => [item.kind, item.summary])).toEqual([
+				["prompt", "Start check"],
+				["text", "Checking NPU status."],
+				["tool", "bash: npu-smi info"],
+			]);
+
+			releaseStep2();
+			const idle = await idlePromise;
+			expect(idle.reason).toBe("idle");
+			expect(worker.getCurrentActivity()).toBeUndefined();
+			// Final usage matches exact finalized counts without double counting in-flight usage
+			expect(worker.getUsage()).toMatchObject({ turns: 2, input: 2000, output: 500, cacheRead: 600 });
+			expect(worker.getTranscript().map((item) => [item.kind, item.summary])).toEqual([
+				["prompt", "Start check"],
+				["text", "Checking NPU status."],
+				["tool", "bash: npu-smi info"],
+				["tool", "read: /home/models/server.py"],
+				["text", "All checks passed."],
+			]);
+			expect(activities).toContain("bash: npu-smi info");
+			expect(activities).toContain("read: /home/models/server.py");
+			expect(activities).not.toContain("Running mcp_board");
+		} finally {
+			worker.dispose();
+			modelRegistry.unregisterProvider(acpModel.provider);
+		}
 	});
 });

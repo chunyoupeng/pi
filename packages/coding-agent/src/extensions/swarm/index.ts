@@ -11,6 +11,7 @@ import {
 import type { SessionEntry } from "../../core/session-manager.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { SwarmBoardView } from "./board-view.ts";
+import { serveSwarm } from "./dashboard.ts";
 import { createHostContextFromExtension, SwarmManager, type SwarmManagerOptions } from "./manager.ts";
 import {
 	renderBoardToolCall,
@@ -235,6 +236,9 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 		let currentCtx: ExtensionContext | undefined;
 		let activeBoardView: SwarmBoardView | undefined;
 		let lastInjectedContextKey: string | undefined;
+		let webServerPromise: ReturnType<typeof serveSwarm> | undefined;
+		let webUrlAnnounced = false;
+		let closed = false;
 
 		const buildHostContext = (ctx: ExtensionContext) => createHostContextFromExtension(ctx, pi.getSettings());
 
@@ -264,6 +268,52 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 			onCoordinatorModelSwitch: async (model) => pi.setModel(model),
 			onCoordinatorThinkingLevelSwitch: (level) => pi.setThinkingLevel(level),
 		});
+
+		const ensureWebBoard = (): ReturnType<typeof serveSwarm> => {
+			webServerPromise ??= serveSwarm({
+				manager,
+				killWorker: async (name, force) => {
+					if (!currentCtx) throw new Error("Swarm host context unavailable.");
+					await manager.killWorker(COORDINATOR_NAME, { name, force }, buildHostContext(currentCtx));
+				},
+			})
+				.then((server) => {
+					if (closed) {
+						server.close();
+						throw new Error("Swarm session closed.");
+					}
+					return server;
+				})
+				.catch((err) => {
+					webServerPromise = undefined;
+					throw err;
+				});
+			return webServerPromise;
+		};
+
+		const announceWebBoardIfInteractive = async (ctx: ExtensionContext): Promise<void> => {
+			if (!ctx.hasUI || closed || webUrlAnnounced) return;
+			try {
+				const server = await ensureWebBoard();
+				if (closed || webUrlAnnounced) return;
+				webUrlAnnounced = true;
+				ctx.ui.notify(`Swarm web board: ${server.url}`, "info");
+			} catch {
+				// Ignore loopback bind failures when auto-starting so swarm tools still work in sandboxes.
+			}
+		};
+
+		const openWebBoard = async (ctx: ExtensionContext): Promise<void> => {
+			useCtx(ctx);
+			const server = await ensureWebBoard();
+			webUrlAnnounced = true;
+			const msg = `Swarm web board: ${server.url}`;
+			if (!ctx.hasUI) {
+				console.log(msg);
+			} else {
+				ctx.ui.notify(msg, "info");
+			}
+		};
 
 		const openBoard = async (ctx: ExtensionContext): Promise<void> => {
 			useCtx(ctx);
@@ -355,6 +405,7 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 							case "title": {
 								if (!params.title) throw new Error("Parameter 'title' is required for action 'title'");
 								const snapshot = await manager.setTitle(COORDINATOR_NAME, params.title, host);
+								await announceWebBoardIfInteractive(ctx);
 								return {
 									content: [{ type: "text", text: `Swarm title set to "${snapshot.title}".` }],
 									details: { action: "title", actor: COORDINATOR_NAME, title: snapshot.title, snapshot },
@@ -426,6 +477,7 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 									res.warnings && res.warnings.length > 0
 										? `\n\nWarnings:\n${res.warnings.map((w) => `- ${w}`).join("\n")}`
 										: "";
+								await announceWebBoardIfInteractive(ctx);
 								return {
 									content: [
 										{
@@ -591,12 +643,12 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 
 		pi.registerCommand("swarm", {
 			description:
-				"Orchestrate a multi-agent swarm: /swarm <task>, /swarm board (Alt+S), /swarm status, /swarm inspect <name>, /swarm stop, /swarm kill <name>, /swarm end",
+				"Orchestrate a multi-agent swarm: /swarm <task>, /swarm web (web dashboard), /swarm board (Alt+S), /swarm status, /swarm inspect <name>, /swarm stop, /swarm kill <name>, /swarm end",
 			getArgumentCompletions: (prefix) => {
 				const trimmed = prefix.trimStart();
 				const parts = trimmed.split(/\s+/);
 				if (parts.length <= 1 && !prefix.endsWith(" ")) {
-					const subcommands = ["board", "status", "inspect", "stop", "kill", "end", "title"];
+					const subcommands = ["board", "web", "status", "inspect", "stop", "kill", "end", "title"];
 					const matches = subcommands.filter((cmd) => cmd.startsWith(trimmed.toLowerCase()));
 					return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
 				}
@@ -634,6 +686,10 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 					switch (sub) {
 						case "board": {
 							await openBoard(ctx);
+							return;
+						}
+						case "web": {
+							await openWebBoard(ctx);
 							return;
 						}
 						case "status": {
@@ -697,6 +753,7 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 							const shortTitle = trimmed.length > 56 ? `${trimmed.slice(0, 53)}...` : trimmed;
 							await manager.ensureSwarm(buildHostContext(ctx), shortTitle);
 							refreshStatus();
+							await announceWebBoardIfInteractive(ctx);
 							pi.sendUserMessage(
 								`Start a swarm to accomplish the following goal. Act as the coordinator: break the work into clear parallel worker assignments with \`swarm\` (\`action: "add"\`, using \`workspace: "share"\` for concurrent editors and \`workspace: "inherit"\` for readers/verifiers), coordinate on the shared board, verify and land changes, and summarize the result.\n\nGoal:\n${trimmed}`,
 								ctx.isIdle() ? undefined : { deliverAs: "followUp" },
@@ -719,6 +776,7 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 			const link = findLatestSwarmLink(ctx.sessionManager.getBranch());
 			if (link) {
 				manager.restoreFromLink(link, buildHostContext(ctx));
+				if (link.active) void announceWebBoardIfInteractive(ctx);
 			}
 			refreshStatus();
 		};
@@ -787,9 +845,19 @@ export function createSwarmExtension(options?: SwarmExtensionOptions): Extension
 		});
 
 		pi.on("session_shutdown", async () => {
+			closed = true;
 			if (activeBoardView) {
 				activeBoardView.dispose();
 				activeBoardView = undefined;
+			}
+			if (webServerPromise) {
+				const promise = webServerPromise;
+				webServerPromise = undefined;
+				try {
+					(await promise).close();
+				} catch {
+					// Ignore startup failure during shutdown.
+				}
 			}
 			await manager.dispose();
 			currentCtx?.ui.setStatus(SWARM_STATUS_KEY, undefined);

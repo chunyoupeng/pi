@@ -63,7 +63,7 @@ export function renderSwarmFooterStatus(snapshot: SwarmSnapshot | undefined, the
 		snapshot.totalUsage.cost > 0
 			? `${theme.fg("dim", " · ")}${theme.fg("dim", formatCost(snapshot.totalUsage.cost))}`
 			: "";
-	const hint = theme.fg("dim", "(alt+s)");
+	const hint = theme.fg("dim", "(alt+s · /swarm web)");
 	return `${theme.fg("muted", "swarm:")} ${parts.join(theme.fg("dim", " · "))}${theme.fg("dim", " · ")}${postsPart}${costPart} ${hint}`;
 }
 

@@ -127,7 +127,8 @@ const teamExtension: ExtensionFactory = (pi) => {
 					models: Type.Optional(
 						Type.Array(Type.String({ minLength: 1 }), {
 							minItems: 1,
-							description: "Optional model specs (with optional :thinkingLevel suffix) rotated across Team peers.",
+							description:
+								"Optional model specs (with optional :thinkingLevel suffix) rotated across Team peers.",
 						}),
 					),
 					thinkingLevel: Type.Optional(
@@ -325,11 +326,7 @@ const teamExtension: ExtensionFactory = (pi) => {
 			startOptions?.swarmModel !== undefined ? 2 : settings.team?.swarmModel !== undefined ? 1 : 0;
 		const swarmThinkingLevel = startOptions?.swarmThinkingLevel ?? settings.team?.swarmThinkingLevel;
 		const swarmThinkingLayer =
-			startOptions?.swarmThinkingLevel !== undefined
-				? 2
-				: settings.team?.swarmThinkingLevel !== undefined
-					? 1
-					: 0;
+			startOptions?.swarmThinkingLevel !== undefined ? 2 : settings.team?.swarmThinkingLevel !== undefined ? 1 : 0;
 
 		const teamId = randomUUID();
 		let activeServer: Awaited<ReturnType<typeof serveTeam>> | undefined;
